@@ -31,7 +31,7 @@ export default function Navbar() {
                 Career Co-Pilot
               </span>
               <span className="px-1.5 py-0.5 text-[11px] font-medium rounded bg-slate-100 text-slate-600 border border-slate-200">
-                v0.3
+                v1.0
               </span>
             </div>
             <p className="text-xs text-slate-500 hidden sm:block">Application & Interview Workspace</p>

@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.core.config import get_settings
-from backend.api.routes import health, resume, jobs, coverletter, interview, stream
+from backend.api.routes import health, resume, jobs, coverletter, interview, stream, pipeline
 
 settings = get_settings()
 
@@ -29,6 +29,7 @@ app.include_router(jobs.router, prefix="/api")
 app.include_router(coverletter.router, prefix="/api")
 app.include_router(interview.router, prefix="/api")
 app.include_router(stream.router, prefix="/api")
+app.include_router(pipeline.router, prefix="/api")
 
 @app.get("/")
 async def root():

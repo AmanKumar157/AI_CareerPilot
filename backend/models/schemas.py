@@ -102,10 +102,16 @@ class SelectJobRequest(BaseModel):
 
 # --- Cover Letter Models ---
 class CoverLetterRequest(BaseModel):
-    session_id: str
+    session_id: str = "default-session"
     job_id: Optional[str] = None
     custom_job_description: Optional[str] = None
     tone: str = "professional" # professional, enthusiastic, concise
+
+class ScreeningQAItem(BaseModel):
+    question: str
+    category: str # behavioral, technical, motivation
+    suggested_answer: str
+    key_points_used: List[str] = Field(default_factory=list)
 
 class CoverLetterResult(BaseModel):
     content: str
@@ -114,6 +120,19 @@ class CoverLetterResult(BaseModel):
     matched_qualifications: List[str]
     guardrail_check_passed: bool = True
     flagged_inconsistencies: List[str] = Field(default_factory=list)
+    target_role: Optional[str] = None
+    target_company: Optional[str] = None
+    screening_qa: List[ScreeningQAItem] = Field(default_factory=list)
+
+class CoverLetterVerifyRequest(BaseModel):
+    session_id: str = "default-session"
+    content: str
+    job_id: Optional[str] = None
+
+class CoverLetterVerifyResult(BaseModel):
+    guardrail_check_passed: bool
+    flagged_inconsistencies: List[str] = Field(default_factory=list)
+    verified_claims: List[str] = Field(default_factory=list)
 
 # --- Interview Prep Models ---
 class InterviewQuestion(BaseModel):
@@ -147,3 +166,30 @@ class AgentEventLog(BaseModel):
     event_type: str # 'node_enter', 'node_exit', 'tool_call', 'llm_thought', 'guardrail_alert'
     message: str
     data: Optional[Dict[str, Any]] = None
+
+# --- Pipeline Orchestration Models (Phase 5) ---
+class PipelineRunRequest(BaseModel):
+    session_id: str = "default-session"
+    raw_resume_text: Optional[str] = None
+    target_job_id: Optional[str] = None
+    tone: str = "professional"
+    include_cover_letter: bool = True
+    include_interview: bool = True
+
+class PipelineNodeTrace(BaseModel):
+    node_name: str
+    status: str # completed, skipped, failed
+    duration_ms: float
+    summary: str
+
+class PipelineRunResult(BaseModel):
+    session_id: str
+    status: str
+    total_duration_ms: float
+    trace: List[PipelineNodeTrace] = Field(default_factory=list)
+    resume_score: Optional[int] = None
+    top_matched_job: Optional[str] = None
+    top_match_percentage: Optional[int] = None
+    cover_letter_word_count: Optional[int] = None
+    guardrail_passed: Optional[bool] = None
+    interview_questions_count: int = 0

@@ -77,6 +77,13 @@ export interface JobMatchResult {
   };
 }
 
+export interface ScreeningQAItem {
+  question: string;
+  category: string;
+  suggested_answer: string;
+  key_points_used: string[];
+}
+
 export interface CoverLetterResult {
   content: string;
   tone: string;
@@ -84,6 +91,15 @@ export interface CoverLetterResult {
   matched_qualifications: string[];
   guardrail_check_passed: boolean;
   flagged_inconsistencies: string[];
+  target_role?: string;
+  target_company?: string;
+  screening_qa?: ScreeningQAItem[];
+}
+
+export interface CoverLetterVerifyResult {
+  guardrail_check_passed: boolean;
+  flagged_inconsistencies: string[];
+  verified_claims: string[];
 }
 
 export interface InterviewQuestion {
@@ -105,12 +121,40 @@ export interface InterviewEvaluation {
   suggested_follow_up?: string;
 }
 
+export interface InterviewSessionState {
+  session_id: string;
+  role_title: string;
+  questions: InterviewQuestion[];
+  history: InterviewEvaluation[];
+  overall_readiness_score?: number;
+}
+
 export interface AgentEvent {
   timestamp: string;
   session_id: string;
   event_type: string;
   message: string;
   data?: Record<string, unknown>;
+}
+
+export interface PipelineNodeTrace {
+  node_name: string;
+  status: string;
+  duration_ms: number;
+  summary: string;
+}
+
+export interface PipelineRunResult {
+  session_id: string;
+  status: string;
+  total_duration_ms: number;
+  trace: PipelineNodeTrace[];
+  resume_score?: number;
+  top_matched_job?: string;
+  top_match_percentage?: number;
+  cover_letter_word_count?: number;
+  guardrail_passed?: boolean;
+  interview_questions_count: number;
 }
 
 // API methods
@@ -230,29 +274,74 @@ export async function fetchJobById(jobId: string): Promise<JobDescription> {
   return res.json();
 }
 
-export async function generateCoverLetter(tone: string = "professional"): Promise<CoverLetterResult> {
+export async function generateCoverLetter(
+  tone: string = "professional",
+  options?: { sessionId?: string; jobId?: string; customJobDescription?: string }
+): Promise<CoverLetterResult> {
   const res = await fetch(`${API_BASE_URL}/api/coverletter/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: "default-session", tone }),
+    body: JSON.stringify({
+      session_id: options?.sessionId || "default-session",
+      job_id: options?.jobId || undefined,
+      custom_job_description: options?.customJobDescription || undefined,
+      tone,
+    }),
   });
   if (!res.ok) throw new Error(`Failed to generate cover letter: ${res.status}`);
   return res.json();
 }
 
-export async function fetchInterviewQuestions(): Promise<InterviewQuestion[]> {
-  const res = await fetch(`${API_BASE_URL}/api/interview/questions`, { cache: "no-store" });
+export async function verifyCoverLetter(
+  content: string,
+  options?: { sessionId?: string; jobId?: string }
+): Promise<CoverLetterVerifyResult> {
+  const res = await fetch(`${API_BASE_URL}/api/coverletter/verify`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      session_id: options?.sessionId || "default-session",
+      content,
+      job_id: options?.jobId || undefined,
+    }),
+  });
+  if (!res.ok) throw new Error(`Failed to verify cover letter: ${res.status}`);
+  return res.json();
+}
+
+export async function fetchInterviewQuestions(
+  sessionId: string = "default-session",
+  jobId?: string
+): Promise<InterviewQuestion[]> {
+  const params = new URLSearchParams({ session_id: sessionId });
+  if (jobId) params.set("job_id", jobId);
+  const res = await fetch(`${API_BASE_URL}/api/interview/questions?${params.toString()}`, { cache: "no-store" });
   if (!res.ok) throw new Error(`Failed to fetch interview questions: ${res.status}`);
   return res.json();
 }
 
-export async function evaluateInterviewAnswer(questionId: string, answer: string): Promise<InterviewEvaluation> {
+export async function evaluateInterviewAnswer(
+  questionId: string,
+  answer: string,
+  options?: { sessionId?: string; questionText?: string }
+): Promise<InterviewEvaluation> {
   const res = await fetch(`${API_BASE_URL}/api/interview/evaluate-answer`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question_id: questionId, user_answer: answer }),
+    body: JSON.stringify({
+      question_id: questionId,
+      user_answer: answer,
+      session_id: options?.sessionId || "default-session",
+      question_text: options?.questionText,
+    }),
   });
   if (!res.ok) throw new Error(`Failed to evaluate answer: ${res.status}`);
+  return res.json();
+}
+
+export async function fetchInterviewSession(sessionId: string = "default-session"): Promise<InterviewSessionState> {
+  const res = await fetch(`${API_BASE_URL}/api/interview/session/${sessionId}`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Failed to fetch interview session: ${res.status}`);
   return res.json();
 }
 
@@ -275,4 +364,36 @@ export function subscribeToAgentEvents(sessionId: string, onEvent: (event: Agent
   return () => {
     eventSource.close();
   };
+}
+
+export async function runFullPipeline(options?: {
+  sessionId?: string;
+  targetJobId?: string;
+  tone?: string;
+  includeCoverLetter?: boolean;
+  includeInterview?: boolean;
+}): Promise<PipelineRunResult> {
+  const res = await fetch(`${API_BASE_URL}/api/pipeline/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      session_id: options?.sessionId || "default-session",
+      target_job_id: options?.targetJobId || undefined,
+      tone: options?.tone || "professional",
+      include_cover_letter: options?.includeCoverLetter ?? true,
+      include_interview: options?.includeInterview ?? true,
+    }),
+  });
+  if (!res.ok) throw new Error(`Pipeline execution failed: ${res.status}`);
+  return res.json();
+}
+
+export async function fetchPipelineStatus(
+  sessionId: string = "default-session"
+): Promise<PipelineRunResult | null> {
+  const res = await fetch(`${API_BASE_URL}/api/pipeline/status/${sessionId}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) return null;
+  return res.json();
 }

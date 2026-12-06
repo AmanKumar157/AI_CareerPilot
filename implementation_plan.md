@@ -151,7 +151,7 @@ AI Career Co-Pilot/
 - **Frontend UI**: Job discovery board with match percentages, fit tags, filters, expandable reasoning, and target job selection for downstream agents.
 - **Deliverable**: Interactive Job Matcher recommending tailored jobs based on the parsed resume.
 
-### Phase 4: Application Materials & Mock Interview Prep Agents
+### Phase 4: Application Materials & Mock Interview Prep Agents [COMPLETED]
 - **Cover Letter Agent**: Tailored cover letter generator calibrated to the candidate profile and selected JD.
 - **Hallucination Guardrails**: Cross-verification of generated claims against parsed resume facts.
 - **Application Q&A**: Generation of top 5 behavioral/technical screening question responses.
@@ -159,7 +159,7 @@ AI Career Co-Pilot/
 - **Frontend UI**: Markdown cover letter editor with copy/download, and an interactive mock interview chat interface with instant feedback scores.
 - **Deliverable**: Complete application toolkit (cover letter + Q&A) and real-time interview simulator.
 
-### Phase 5: LangGraph Multi-Agent Orchestration, Live Observability Feed & Polish
+### Phase 5: LangGraph Multi-Agent Orchestration, Live Observability Feed & Polish [COMPLETED]
 - **LangGraph Orchestrator**: `StateGraph` linking Resume Analyzer -> Job Matcher -> Cover Letter -> Interview Prep with conditional branching.
 - **Streaming Observability (SSE)**: Real-time agent event stream emitting agent transitions, tool invocations, and thinking states.
 - **Frontend Live Feed**: Collapsible live agent activity stream panel showing execution traces, step latencies, and status badges.

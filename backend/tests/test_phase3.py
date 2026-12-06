@@ -106,3 +106,24 @@ def test_job_api_endpoints():
     )))
     assert select_res["status"] == "success"
     assert select_res["selected_job"].id == "job-101"
+
+
+def test_live_job_fallback_and_html_normalization(monkeypatch):
+    """Verify automatic fallback to CURATED_JOBS when live APIs return empty or fail."""
+    from backend.tools.job_api import _strip_html, _extract_skills_from_text
+
+    cleaned = _strip_html("<p>Build <b>Python</b> &amp; FastAPI services.</p>")
+    assert cleaned == "Build Python & FastAPI services."
+
+    skills = _extract_skills_from_text(cleaned, tags=["Docker", "Python"])
+    assert "Docker" in skills
+    assert "Python" in skills
+    assert "FastAPI" in skills
+
+    async def mock_empty_live(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(job_source_manager, "_fetch_live_jobs", mock_empty_live)
+    fallback_jobs = asyncio.run(job_source_manager.search_jobs(query="FastAPI"))
+    assert len(fallback_jobs) >= 1
+    assert any(j.id == "job-101" for j in fallback_jobs)

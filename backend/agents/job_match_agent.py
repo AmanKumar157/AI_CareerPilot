@@ -29,7 +29,7 @@ class JobMatchAgent:
         jobs: Optional[List[JobDescription]] = None
     ) -> List[JobMatchResult]:
         """Calculates semantic match percentages and generates fit reasoning for each job."""
-        job_pool = jobs if jobs is not None else job_source_manager.get_all_jobs()
+        job_pool = jobs if jobs is not None else await job_source_manager.search_jobs()
 
         # Broadcast SSE: Job Matching Initiated
         await session_manager.broadcast_event(

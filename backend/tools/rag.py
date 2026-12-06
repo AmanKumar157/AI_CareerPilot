@@ -3,7 +3,13 @@
 import os
 import re
 import math
-from typing import List, Dict, Any, Optional
+import threading
+from typing import List, Dict, Any, Optional, Tuple
+from backend.tools.embeddings import (
+    cosine_similarity,
+    generate_minilm_embeddings,
+    get_active_embedding_model_name,
+)
 
 # Pre-defined curated ATS rules in case directory is missing or on fresh install
 DEFAULT_ATS_RULES = [
@@ -52,16 +58,29 @@ DEFAULT_ATS_RULES = [
 ]
 
 STRONG_ACTION_VERBS = {
+    # Engineering & Technical
     "architected", "spearheaded", "engineered", "built", "designed", "deployed",
     "developed", "automated", "optimized", "implemented", "scaled", "orchestrated",
     "led", "reduced", "increased", "accelerated", "streamlined", "eliminated",
     "refactored", "integrated", "benchmarked", "mentored", "delivered", "transformed",
-    "championed", "formulated", "pioneered", "maximized", "minimized", "enhanced"
+    "championed", "formulated", "pioneered", "maximized", "minimized", "enhanced",
+    # Business, Finance, Banking, Sales, PM & Operations
+    "managed", "advised", "negotiated", "closed", "generated", "retained",
+    "onboarded", "coordinated", "executed", "analyzed", "audited", "forecasted",
+    "resolved", "trained", "supervised", "secured", "exceeded", "expanded",
+    "launched", "collaborated", "presented", "standardized", "structured", "evaluated",
+    "cultivated", "drove", "achieved", "authored", "consolidated", "established",
+    "directed", "facilitated", "guided", "improved", "initiated", "modernized",
+    "owned", "partnered", "planned", "prioritized", "produced", "strengthened",
+    "identified", "turned", "protected", "added", "created", "shipped",
+    "tracked", "tested", "mapped", "documented", "compiled", "investigated",
+    "verified", "validated", "customized", "prepared", "conducted", "earned",
 }
 
 WEAK_VERBS = {
     "worked on", "assisted with", "assisted", "helped", "helped with", "handled",
-    "responsible for", "participated in", "supported", "involved in", "did", "made"
+    "responsible for", "participated in", "supported", "involved in", "did", "made",
+    "tasked with", "duties included",
 }
 
 
@@ -70,6 +89,8 @@ class ATSKnowledgeBase:
 
     def __init__(self, data_dir: Optional[str] = None):
         self.rules: List[Dict[str, Any]] = []
+        self._rule_lock = threading.Lock()
+        self._cached_rule_embeddings: Optional[Tuple[str, List[List[float]]]] = None
         if not data_dir:
             base_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
             data_dir = os.path.join(base_dir, "data", "resume_best_practices")
@@ -79,6 +100,7 @@ class ATSKnowledgeBase:
     def load_rules(self):
         """Loads and parses rules from the markdown documentation or defaults."""
         self.rules = list(DEFAULT_ATS_RULES)
+        self._cached_rule_embeddings = None
         if os.path.exists(self.data_dir):
             for filename in os.listdir(self.data_dir):
                 if filename.endswith(".md"):
@@ -86,7 +108,6 @@ class ATSKnowledgeBase:
                     try:
                         with open(file_path, "r", encoding="utf-8") as f:
                             content = f.read()
-                            # Parse sections from markdown
                             chunks = re.split(r"\n##\s+", content)
                             for idx, chunk in enumerate(chunks):
                                 if not chunk.strip():
@@ -104,52 +125,71 @@ class ATSKnowledgeBase:
                     except Exception:
                         pass
 
-    def retrieve_relevant_rules(self, query: str, top_k: int = 4) -> List[Dict[str, Any]]:
-        """Semantic BM25 / token-overlap retrieval for ATS rules."""
-        query_tokens = set(re.findall(r"\w+", query.lower()))
-        scored_rules = []
-        
-        for rule in self.rules:
-            rule_text = f"{rule['title']} {rule['rule']}".lower()
-            rule_tokens = set(re.findall(r"\w+", rule_text))
-            overlap = len(query_tokens.intersection(rule_tokens))
-            score = overlap / (math.sqrt(len(query_tokens) + 1) * math.sqrt(len(rule_tokens) + 1))
-            scored_rules.append((score, rule))
+    def _get_rule_embeddings(self) -> List[List[float]]:
+        model_name = get_active_embedding_model_name()
+        if self._cached_rule_embeddings and self._cached_rule_embeddings[0] == model_name:
+            return self._cached_rule_embeddings[1]
+        with self._rule_lock:
+            model_name = get_active_embedding_model_name()
+            if self._cached_rule_embeddings and self._cached_rule_embeddings[0] == model_name:
+                return self._cached_rule_embeddings[1]
+            texts = [f"{r['title']}. {r['rule']}" for r in self.rules]
+            vecs = generate_minilm_embeddings(texts)
+            self._cached_rule_embeddings = (model_name, vecs)
+            return vecs
 
-        scored_rules.sort(key=lambda x: x[0], reverse=True)
-        return [item[1] for item in scored_rules[:top_k]]
+    def retrieve_relevant_rules(self, query: str, top_k: int = 4) -> List[Dict[str, Any]]:
+        """Semantic retrieval for ATS rules powered by all-MiniLM-L6-v2 (with token fallback)."""
+        if not self.rules:
+            return []
+        try:
+            rule_vecs = self._get_rule_embeddings()
+            query_vec = generate_minilm_embeddings([query])[0]
+            scored_rules = [
+                (cosine_similarity(query_vec, r_vec), rule)
+                for rule, r_vec in zip(self.rules, rule_vecs)
+            ]
+            scored_rules.sort(key=lambda x: x[0], reverse=True)
+            return [item[1] for item in scored_rules[:top_k]]
+        except Exception:
+            query_tokens = set(re.findall(r"\w+", query.lower()))
+            scored_rules = []
+            for rule in self.rules:
+                rule_text = f"{rule['title']} {rule['rule']}".lower()
+                rule_tokens = set(re.findall(r"\w+", rule_text))
+                overlap = len(query_tokens.intersection(rule_tokens))
+                score = overlap / (math.sqrt(len(query_tokens) + 1) * math.sqrt(len(rule_tokens) + 1))
+                scored_rules.append((score, rule))
+            scored_rules.sort(key=lambda x: x[0], reverse=True)
+            return [item[1] for item in scored_rules[:top_k]]
 
     def analyze_action_verbs(self, bullets: List[str]) -> Dict[str, Any]:
-        """Calculates action verb score and flags weak verbs."""
+        """Calculates action verb score and flags weak verbs across all industries."""
         if not bullets:
-            return {"score": 70, "strong_count": 0, "weak_count": 0, "weak_examples": []}
+            return {"score": 55, "strong_count": 0, "weak_count": 0, "weak_examples": []}
 
         strong_count = 0
         weak_count = 0
         weak_examples = []
+        adverb_prefix = re.compile(r"^(?:successfully|effectively|proactively|consistently|actively)\s+", re.I)
 
         for bullet in bullets:
-            b_lower = bullet.strip().lower()
-            first_words = " ".join(b_lower.split()[:2])
-            first_word = b_lower.split()[0] if b_lower.split() else ""
+            b_clean = adverb_prefix.sub("", bullet.strip()).lower()
+            words = b_clean.split()
+            first_word = re.sub(r"[^a-z]", "", words[0]) if words else ""
 
             is_weak = False
             for weak in WEAK_VERBS:
-                if b_lower.startswith(weak):
+                if b_clean.startswith(weak):
                     weak_count += 1
                     weak_examples.append(bullet)
                     is_weak = True
                     break
 
-            if not is_weak:
-                if first_word in STRONG_ACTION_VERBS:
-                    strong_count += 1
-                else:
-                    # Neutral verb
-                    pass
+            if not is_weak and first_word in STRONG_ACTION_VERBS:
+                strong_count += 1
 
         total = len(bullets)
-        # Score calculation: 100 base adjusted for ratio
         ratio = (strong_count - (weak_count * 1.5)) / max(total, 1)
         score = int(max(30, min(100, 60 + ratio * 40)))
 
@@ -161,13 +201,22 @@ class ATSKnowledgeBase:
         }
 
     def analyze_impact_metrics(self, bullets: List[str]) -> Dict[str, Any]:
-        """Detects whether bullets have quantifiable numbers, metrics, or percentages."""
+        """Detects whether bullets have quantifiable numbers, currency, scale, or business metrics."""
         if not bullets:
-            return {"score": 65, "metric_bullets_count": 0, "unquantified": []}
+            return {"score": 50, "metric_bullets_count": 0, "total_bullets": 0, "unquantified": []}
 
-        # Patterns for percentages, numbers, $ amounts, k/m/b scales, times
         metric_pattern = re.compile(
-            r"(\d+(?:\.\d+)?%|\$\d+(?:,\d+)*(?:\.\d+)?|\b\d+[kKmMbB]\+?|\b\d+\+?\s*(?:users|clients|events|rps|ms|seconds|minutes|hours|team members|engineers|projects))"
+            r"("
+            r"\d+(?:\.\d+)?%"
+            r"|[₹$€£]\s*\d+(?:,\d+)*(?:\.\d+)?"
+            r"|\b(?:INR|USD|EUR)\s*\d+(?:,\d+)*(?:\.\d+)?"
+            r"|\b\d+(?:\.\d+)?\s*(?:LPA|Cr|Crores?|Lakhs?)\b"
+            r"|\b\d+(?:\.\d+)?[xX]\b"
+            r"|\b\d+[kKmMbB]\+?"
+            r"|\b\d+\+?\s*(?:users|clients|customers|accounts|transactions|deals|leads|tickets|events|rps|ms|seconds|minutes|hours|days|weeks|months|team members|engineers|employees|projects|candidates|students|patients|stores|branches)"
+            r"|\b(?:CSAT|NPS|SLA|ROI|ARR|MRR)\b.{0,12}\d+"
+            r")",
+            re.IGNORECASE,
         )
 
         metric_count = 0
@@ -176,9 +225,8 @@ class ATSKnowledgeBase:
         for b in bullets:
             if metric_pattern.search(b):
                 metric_count += 1
-            else:
-                if len(b.split()) > 4: # Only consider substantive bullets
-                    unquantified.append(b)
+            elif len(b.split()) > 4:
+                unquantified.append(b)
 
         ratio = metric_count / max(len(bullets), 1)
         score = int(max(35, min(100, 45 + ratio * 55)))

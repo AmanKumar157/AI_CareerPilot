@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import {
   Briefcase,
   ArrowUpRight,
+  ExternalLink,
+  Sparkles,
   CheckCircle2,
   AlertCircle,
   RefreshCw,
@@ -29,12 +31,10 @@ export default function JobsPage() {
   const [remoteOnly, setRemoteOnly] = useState<boolean>(false);
   const [indiaOnly, setIndiaOnly] = useState<boolean>(false);
   const [minMatch, setMinMatch] = useState<number>(0);
-  const [selectedJobId, setSelectedJobId] = useState<string | null>("job-101");
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [selectingId, setSelectingId] = useState<string | null>(null);
   const [notification, setNotification] = useState<string>("");
-  const [expandedReasoning, setExpandedReasoning] = useState<Record<string, boolean>>({
-    "job-101": true,
-  });
+  const [expandedReasoning, setExpandedReasoning] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     loadCandidateProfile();
@@ -71,6 +71,11 @@ export default function JobsPage() {
         minMatch: m > 0 ? m : undefined,
       });
       setJobs(data);
+      if (data.length > 0) {
+        setExpandedReasoning((prev) =>
+          Object.keys(prev).length === 0 ? { [data[0].job.id]: true } : prev
+        );
+      }
     } catch (err) {
       console.error("Failed to load jobs:", err);
     } finally {
@@ -161,11 +166,15 @@ export default function JobsPage() {
           </div>
           <div>
             <p className="font-semibold text-slate-900">
-              Matching Profile: <span className="text-blue-600">{candidate?.full_name || "Alex Morgan"}</span>
+              Matching Profile:{" "}
+              <span className="text-blue-600">
+                {candidate ? candidate.full_name : "Demo Profile (Upload your resume for personalized matches)"}
+              </span>
             </p>
             <p className="text-slate-500">
-              {candidate?.headline || "Senior Full-Stack & AI Systems Engineer"} •{" "}
-              {candidate?.skills.length || 26} extracted skills indexed
+              {candidate
+                ? `${candidate.headline || "Candidate"} • ${candidate.skills.length} extracted skills indexed`
+                : "Upload your resume on Resume Review or Auto Co-Pilot to match against your real skills"}
             </p>
           </div>
         </div>
@@ -276,8 +285,9 @@ export default function JobsPage() {
             onClick={() => {
               setSearchQuery("");
               setRemoteOnly(false);
+              setIndiaOnly(false);
               setMinMatch(0);
-              loadJobs("", false, 0);
+              loadJobs("", false, 0, false);
             }}
             className="px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700 transition-colors"
           >
@@ -342,6 +352,26 @@ export default function JobsPage() {
 
                   {/* Actions Toolbar */}
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {item.job.apply_url && (
+                      <a
+                        href={item.job.apply_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition-colors shadow-xs"
+                      >
+                        <span>Apply</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+
+                    <Link
+                      href={`/copilot?jobId=${encodeURIComponent(item.job.id)}&tailor=1`}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors shadow-xs"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>Tailor Resume</span>
+                    </Link>
+
                     <button
                       onClick={() => handleSelectJob(item.job.id, item.job.title)}
                       disabled={isTarget || selectingId === item.job.id}

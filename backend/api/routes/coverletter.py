@@ -11,14 +11,14 @@ from backend.models.schemas import (
 )
 from backend.agents.cover_letter_agent import cover_letter_agent
 from backend.api.routes.jobs import DEFAULT_CANDIDATE
-from backend.tools.job_api import job_source_manager
+from backend.tools.job_api import derive_query_from_profile, job_source_manager
 from backend.core.state import session_manager
 
 router = APIRouter(prefix="/coverletter", tags=["Cover Letter"])
 
 
-def _resolve_context(session_id: str, job_id: Optional[str] = None):
-    """Resolve candidate profile and target job from session state or fallbacks."""
+async def _resolve_context(session_id: str, job_id: Optional[str] = None):
+    """Resolve candidate profile and live target job from session state or external feeds."""
     session = session_manager.get_session(session_id)
 
     raw_profile = session.get("resume_data")
@@ -41,7 +41,12 @@ def _resolve_context(session_id: str, job_id: Optional[str] = None):
 
     if target_job is None:
         all_jobs = job_source_manager.get_all_jobs()
-        target_job = all_jobs[0] if all_jobs else None
+        if not all_jobs:
+            all_jobs = await job_source_manager.search_jobs(candidate_hint=derive_query_from_profile(profile))
+        if job_id:
+            target_job = job_source_manager.get_job_by_id(job_id)
+        if target_job is None and all_jobs:
+            target_job = all_jobs[0]
 
     return profile, target_job
 
@@ -49,7 +54,7 @@ def _resolve_context(session_id: str, job_id: Optional[str] = None):
 @router.post("/generate", response_model=CoverLetterResult)
 async def generate_cover_letter(request: CoverLetterRequest):
     """Generate a tailored cover letter with hallucination guardrail checks and screening Q&A."""
-    profile, target_job = _resolve_context(request.session_id, request.job_id)
+    profile, target_job = await _resolve_context(request.session_id, request.job_id)
     return await cover_letter_agent.generate(
         profile=profile,
         target_job=target_job,
@@ -62,7 +67,7 @@ async def generate_cover_letter(request: CoverLetterRequest):
 @router.post("/verify", response_model=CoverLetterVerifyResult)
 async def verify_cover_letter(request: CoverLetterVerifyRequest):
     """Cross-verify any edited cover letter text against parsed resume facts."""
-    profile, target_job = _resolve_context(request.session_id, request.job_id)
+    profile, target_job = await _resolve_context(request.session_id, request.job_id)
     return cover_letter_agent.verify_against_resume(
         content=request.content,
         profile=profile,
@@ -78,7 +83,7 @@ async def get_screening_qa(
     """Generate top 5 behavioral and technical screening question responses."""
     clean_session = session_id if isinstance(session_id, str) else "default-session"
     clean_job_id = job_id if isinstance(job_id, str) else None
-    profile, target_job = _resolve_context(clean_session, clean_job_id)
+    profile, target_job = await _resolve_context(clean_session, clean_job_id)
     return cover_letter_agent.generate_screening_qa(
         profile=profile,
         role_title=target_job.title if target_job else "Senior Software & AI Engineer",

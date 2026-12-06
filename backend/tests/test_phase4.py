@@ -74,7 +74,7 @@ def test_phase4_api_endpoints():
     # 1. Cover letter generate
     res_gen = client.post(
         "/api/coverletter/generate",
-        json={"session_id": "test-p4-api", "job_id": "job-101", "tone": "concise"},
+        json={"session_id": "test-p4-api", "job_id": "live-ai-101", "tone": "concise"},
     )
     assert res_gen.status_code == 200
     data_gen = res_gen.json()
@@ -88,19 +88,19 @@ def test_phase4_api_endpoints():
         json={
             "session_id": "test-p4-api",
             "content": "At InventedCorp I boosted sales by 88%.",
-            "job_id": "job-101",
+            "job_id": "live-ai-101",
         },
     )
     assert res_ver.status_code == 200
     assert res_ver.json()["guardrail_check_passed"] is False
 
     # 3. Screening Q&A direct endpoint
-    res_qa = client.get("/api/coverletter/screening-qa?session_id=test-p4-api&job_id=job-101")
+    res_qa = client.get("/api/coverletter/screening-qa?session_id=test-p4-api&job_id=live-ai-101")
     assert res_qa.status_code == 200
     assert len(res_qa.json()) == 5
 
     # 4. Interview questions & evaluate & session
-    res_qs = client.get("/api/interview/questions?session_id=test-p4-api&job_id=job-101")
+    res_qs = client.get("/api/interview/questions?session_id=test-p4-api&job_id=live-ai-101")
     assert res_qs.status_code == 200
     assert len(res_qs.json()) == 5
 

@@ -8,6 +8,9 @@ class HealthCheckResponse(BaseModel):
     app_name: str
     version: str
     timestamp: str
+    embedding_model: Optional[str] = None
+    llm_provider: Optional[str] = None
+    llm_model: Optional[str] = None
 
 # --- Candidate Profile Models ---
 class WorkExperience(BaseModel):
@@ -75,6 +78,17 @@ class ResumeAnalysisRequest(BaseModel):
     target_requirements: List[str] = Field(default_factory=list)
     raw_resume_text: Optional[str] = None
 
+class ResumeValidationResult(BaseModel):
+    is_resume: bool
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    resume_similarity: float
+    non_resume_similarity: float
+    margin: float
+    matched_resume_category: str
+    closest_non_resume_category: str
+    model_name: str
+    reason: str
+
 class ResumeAnalysisResult(BaseModel):
     profile: CandidateProfile
     score_breakdown: ScoreBreakdown
@@ -82,6 +96,7 @@ class ResumeAnalysisResult(BaseModel):
     missing_skills: List[str] = Field(default_factory=list)
     bullet_suggestions: List[BulletRewriteSuggestion] = Field(default_factory=list)
     ats_feedback: List[str] = Field(default_factory=list)
+    validation: Optional[ResumeValidationResult] = None
 
 # --- Job Match Models ---
 class JobMatchReasoning(BaseModel):
@@ -139,8 +154,10 @@ class InterviewQuestion(BaseModel):
     id: str
     question: str
     category: str # behavioral, technical, situational
+    round_type: str = "technical" # "technical" (Tech/Role Round) or "hr" (HR/Behavioral Round)
     expected_competency: str
     sample_star_points: List[str] = Field(default_factory=list)
+    sample_answer: str = ""
 
 class InterviewAnswerEvaluation(BaseModel):
     question_id: str
@@ -212,11 +229,13 @@ class CoPilotStartResponse(BaseModel):
     resume_score: int
     matched_jobs: List[JobMatchResult] = Field(default_factory=list)
     trace: List[PipelineNodeTrace] = Field(default_factory=list)
+    validation: Optional[ResumeValidationResult] = None
 
 class CoPilotApplyRequest(BaseModel):
     session_id: str = "default-session"
     job_id: str
     tone: str = "professional"
+    raw_resume_text: Optional[str] = None
 
 class CoPilotApplyResponse(BaseModel):
     session_id: str

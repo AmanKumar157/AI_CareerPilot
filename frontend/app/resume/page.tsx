@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import {
   fetchSampleAnalysis,
+  fetchResumeAnalysis,
   uploadResume,
   analyzeResumeText,
   ResumeAnalysisResult
@@ -79,7 +80,7 @@ export default function ResumePage() {
   const [analysis, setAnalysis] = useState<ResumeAnalysisResult | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [uploading, setUploading] = useState<boolean>(false);
-  const [selectedFileName, setSelectedFileName] = useState<string>("Alex_Morgan_Resume.pdf");
+  const [selectedFileName, setSelectedFileName] = useState<string>("No file uploaded yet");
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [selectedJobIndex, setSelectedJobIndex] = useState<number>(0);
   const [roleMode, setRoleMode] = useState<"preset" | "custom">("preset");
@@ -88,6 +89,7 @@ export default function ResumePage() {
   const [customSkills, setCustomSkills] = useState<string>("");
   const [activeTab, setActiveTab] = useState<"analysis" | "profile">("analysis");
   const [statusMessage, setStatusMessage] = useState<string>("");
+  const [errorMessage, setErrorMessage] = useState<string>("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -96,45 +98,95 @@ export default function ResumePage() {
 
   const loadInitialAnalysis = async () => {
     setLoading(true);
-    setStatusMessage("Loading sample analysis...");
+    setErrorMessage("");
+    setStatusMessage("Checking for uploaded resume in session...");
     try {
-      const data = await fetchSampleAnalysis();
-      setAnalysis(data);
+      const existing = await fetchResumeAnalysis("default-session");
+      setAnalysis(existing);
+      const savedName = typeof window !== "undefined" ? localStorage.getItem("career_copilot_filename") : null;
+      if (typeof window !== "undefined" && existing.profile?.raw_text) {
+        localStorage.setItem("career_copilot_raw_text", existing.profile.raw_text);
+      }
+      setSelectedFileName(savedName || `${existing.profile.full_name} (Session Resume)`);
       setStatusMessage("");
-    } catch (err) {
-      console.error("Failed to load initial analysis:", err);
-      setStatusMessage("Failed to reach backend. Make sure the FastAPI server is running.");
+    } catch {
+      // No uploaded resume in session yet — keep empty until user uploads or requests sample
+      setAnalysis(null);
+      setSelectedFileName("No file uploaded yet");
+      setStatusMessage("");
     } finally {
       setLoading(false);
     }
   };
 
+  const handleLoadSamplePreview = async () => {
+    setLoading(true);
+    setErrorMessage("");
+    setStatusMessage("Loading sample preview...");
+    try {
+      const data = await fetchSampleAnalysis();
+      setAnalysis(data);
+      setSelectedFileName("Sample_Preview (Demo Only)");
+      setStatusMessage("");
+    } catch (err: unknown) {
+      setStatusMessage("");
+      setErrorMessage(err instanceof Error ? err.message : "Failed to reach backend. Make sure the FastAPI server is running.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRefreshAnalysis = async () => {
+    if (analysis?.profile?.raw_text) {
+      if (roleMode === "custom" && customTitle.trim()) {
+        await handleCustomJobSubmit({ preventDefault: () => {} } as React.FormEvent);
+      } else {
+        await handleJobChange(selectedJobIndex);
+      }
+      return;
+    }
+    await loadInitialAnalysis();
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
-      setSelectedFileName(file.name);
       setUploading(true);
-      setStatusMessage("Parsing document and auditing ATS compatibility...");
+      setErrorMessage("");
+      setStatusMessage("Verifying resume with all-MiniLM-L6-v2 and auditing ATS compatibility...");
 
       try {
         const activeJob = PRESET_JOBS[selectedJobIndex];
-        const targetTitle = roleMode === "custom" && customTitle.trim() ? customTitle.trim() : activeJob.title;
-        const targetDesc = roleMode === "custom" && customDescription.trim() ? customDescription.trim() : activeJob.description;
+        const isCustom = roleMode === "custom" && customTitle.trim();
+        const targetTitle = isCustom ? customTitle.trim() : activeJob.title;
+        const targetDesc = isCustom ? (customDescription.trim() || customTitle.trim()) : activeJob.description;
+        const targetReqs = isCustom
+          ? customSkills.split(",").map((s) => s.trim()).filter(Boolean)
+          : activeJob.requirements;
         const result = await uploadResume(
           file,
           "default-session",
           targetTitle,
-          targetDesc
+          targetDesc,
+          targetReqs
         );
+        setSelectedFileName(file.name);
+        if (typeof window !== "undefined") {
+          localStorage.setItem("career_copilot_filename", file.name);
+          if (result.profile?.raw_text) {
+            localStorage.setItem("career_copilot_raw_text", result.profile.raw_text);
+          }
+        }
         setAnalysis(result);
         setStatusMessage("Analysis complete.");
         setTimeout(() => setStatusMessage(""), 2500);
       } catch (err: unknown) {
-        console.error("Upload failed:", err);
         const msg = err instanceof Error ? err.message : "Upload and parsing failed.";
-        setStatusMessage(msg);
+        setStatusMessage("");
+        setErrorMessage(msg);
       } finally {
         setUploading(false);
+        e.target.value = "";
       }
     }
   };
@@ -144,6 +196,7 @@ export default function ResumePage() {
     if (!analysis) return;
 
     setLoading(true);
+    setErrorMessage("");
     setStatusMessage(`Re-scoring resume against '${PRESET_JOBS[index].title}'...`);
     try {
       const job = PRESET_JOBS[index];
@@ -156,9 +209,9 @@ export default function ResumePage() {
       });
       setAnalysis(result);
       setStatusMessage("");
-    } catch (err) {
-      console.error("Re-scoring failed:", err);
-      setStatusMessage("Re-scoring failed.");
+    } catch (err: unknown) {
+      setStatusMessage("");
+      setErrorMessage(err instanceof Error ? err.message : "Re-scoring failed.");
     } finally {
       setLoading(false);
     }
@@ -169,7 +222,8 @@ export default function ResumePage() {
     if (!analysis || !customTitle.trim()) return;
 
     setLoading(true);
-    setStatusMessage(`Scoring resume against custom role '${customTitle.trim()}'...`);
+    setErrorMessage("");
+    setStatusMessage(`Inferring required skills & scoring against '${customTitle.trim()}'...`);
     try {
       const parsedReqs = customSkills
         .split(",")
@@ -185,9 +239,9 @@ export default function ResumePage() {
       });
       setAnalysis(result);
       setStatusMessage("");
-    } catch (err) {
-      console.error("Custom role scoring failed:", err);
-      setStatusMessage("Custom role scoring failed.");
+    } catch (err: unknown) {
+      setStatusMessage("");
+      setErrorMessage(err instanceof Error ? err.message : "Custom role scoring failed.");
     } finally {
       setLoading(false);
     }
@@ -230,7 +284,7 @@ export default function ResumePage() {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={loadInitialAnalysis}
+            onClick={handleRefreshAnalysis}
             disabled={loading || uploading}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 border border-slate-300 transition-colors shadow-xs disabled:opacity-50"
           >
@@ -244,6 +298,13 @@ export default function ResumePage() {
         <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-800 flex items-center gap-2 font-medium">
           <RefreshCw className="w-3.5 h-3.5 text-blue-600 animate-spin" />
           <span>{statusMessage}</span>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2 font-medium">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{errorMessage}</span>
         </div>
       )}
 
@@ -362,7 +423,7 @@ export default function ResumePage() {
                 />
                 <input
                   type="text"
-                  placeholder="Optional key skills (comma-separated)"
+                  placeholder="Optional key skills (leave blank to auto-infer)"
                   value={customSkills}
                   onChange={(e) => setCustomSkills(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-slate-500"
@@ -503,14 +564,20 @@ export default function ResumePage() {
                     </h3>
                     <p className="text-[11px] text-slate-500">Skills in the job posting not detected on your resume:</p>
                     <div className="flex flex-wrap gap-1.5 pt-1">
-                      {analysis.missing_skills.map((skill, i) => (
-                        <span
-                          key={i}
-                          className="px-2.5 py-1 text-xs rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-medium"
-                        >
-                          {skill}
+                      {analysis.missing_skills.length > 0 ? (
+                        analysis.missing_skills.map((skill, i) => (
+                          <span
+                            key={i}
+                            className="px-2.5 py-1 text-xs rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-medium"
+                          >
+                            {skill}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-xs text-emerald-700 font-medium">
+                          All target role requirements detected on your resume.
                         </span>
-                      ))}
+                      )}
                     </div>
                   </div>
                 </div>
@@ -663,11 +730,16 @@ export default function ResumePage() {
                       <div key={idx} className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                           <p className="font-semibold text-slate-900 text-sm">{exp.title}</p>
-                          <span className="text-xs text-slate-500 font-mono">
-                            {exp.start_date || "2022"} — {exp.end_date || "Present"}
-                          </span>
+                          {(exp.start_date || exp.end_date) && (
+                            <span className="text-xs text-slate-500 font-mono">
+                              {exp.start_date ? `${exp.start_date}${exp.end_date ? ` — ${exp.end_date}` : ""}` : exp.end_date}
+                            </span>
+                          )}
                         </div>
-                        <p className="text-xs text-slate-600 font-medium">{exp.company} • {exp.location || "United States"}</p>
+                        <p className="text-xs text-slate-600 font-medium">
+                          {exp.company}
+                          {exp.location ? ` • ${exp.location}` : ""}
+                        </p>
                         
                         <ul className="space-y-1.5 pt-2">
                           {exp.bullets.map((bullet, bIdx) => (
@@ -706,7 +778,35 @@ export default function ResumePage() {
                 )}
               </div>
             )
-          ) : null}
+          ) : (
+            <div className="bg-white p-10 rounded-xl border border-slate-200 shadow-xs text-center space-y-4">
+              <div className="w-12 h-12 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto">
+                <UploadCloud className="w-6 h-6 text-slate-600" />
+              </div>
+              <div className="space-y-1 max-w-md mx-auto">
+                <h3 className="text-base font-semibold text-slate-900">No Resume Uploaded Yet</h3>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Upload your resume (PDF, DOCX, or TXT) on the left to extract your real profile, run the ATS parsability audit, and score against any role or Custom JD.
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition-colors shadow-xs"
+                >
+                  Upload Your Resume
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLoadSamplePreview}
+                  className="px-4 py-2 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium transition-colors"
+                >
+                  View Sample Demo
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

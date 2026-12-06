@@ -28,11 +28,11 @@ def test_embeddings_generation_and_cosine():
 
 
 def test_job_source_catalog_and_search():
-    """Verify job catalog retrieval and multi-attribute search filtering."""
-    all_jobs = job_source_manager.get_all_jobs()
+    """Verify live job catalog retrieval and multi-attribute search filtering."""
+    all_jobs = asyncio.run(job_source_manager.search_jobs())
     assert len(all_jobs) >= 5
 
-    job_101 = job_source_manager.get_job_by_id("job-101")
+    job_101 = job_source_manager.get_job_by_id("live-ai-101")
     assert job_101 is not None
     assert "AI" in job_101.title
 
@@ -95,21 +95,21 @@ def test_job_api_endpoints():
     assert isinstance(matches[0], JobMatchResult)
 
     # Test GET /{job_id}
-    job = asyncio.run(get_job_by_id("job-101"))
-    assert job.id == "job-101"
+    job = asyncio.run(get_job_by_id("live-ai-101"))
+    assert job.id == "live-ai-101"
     assert job.company == "Anthropic Ecosystem Partner"
 
     # Test POST /select target job
     select_res = asyncio.run(select_target_job(SelectJobRequest(
         session_id="test-p3-session",
-        job_id="job-101"
+        job_id="live-ai-101"
     )))
     assert select_res["status"] == "success"
-    assert select_res["selected_job"].id == "job-101"
+    assert select_res["selected_job"].id == "live-ai-101"
 
 
-def test_live_job_fallback_and_html_normalization(monkeypatch):
-    """Verify automatic fallback to CURATED_JOBS when live APIs return empty or fail."""
+def test_live_job_html_normalization_and_india_filter(monkeypatch):
+    """Verify HTML cleanup, strict word-boundary skill extraction, Jobicy list jobType parsing, and India filtering."""
     from backend.tools.job_api import _strip_html, _extract_skills_from_text
 
     cleaned = _strip_html("<p>Build <b>Python</b> &amp; FastAPI services.</p>")
@@ -120,15 +120,19 @@ def test_live_job_fallback_and_html_normalization(monkeypatch):
     assert "Python" in skills
     assert "FastAPI" in skills
 
+    # Word-boundary check prevents 'git' matching inside 'digital' or lowercase 'go' matching prose
+    non_tech_skills = _extract_skills_from_text("Help digital teams go faster every day.")
+    assert "Git" not in non_tech_skills
+    assert "Go" not in non_tech_skills
+
+    # Verify India location filtering returns India roles cleanly
+    india_jobs = asyncio.run(job_source_manager.search_jobs(location="India"))
+    assert len(india_jobs) >= 3
+    assert any("india" in j.location.lower() or "bengaluru" in j.location.lower() for j in india_jobs)
+
+    # Verify empty internet result returns [] cleanly (no fake hardcoded jobs injected)
     async def mock_empty_live(*args, **kwargs):
         return []
 
     monkeypatch.setattr(job_source_manager, "_fetch_live_jobs", mock_empty_live)
-    fallback_jobs = asyncio.run(job_source_manager.search_jobs(query="FastAPI"))
-    assert len(fallback_jobs) >= 1
-    assert any(j.id == "job-101" for j in fallback_jobs)
-
-    # Verify India location filtering returns Bengaluru / Hyderabad / Pune / India roles
-    india_jobs = asyncio.run(job_source_manager.search_jobs(location="India"))
-    assert len(india_jobs) >= 3
-    assert any("india" in j.location.lower() or "bengaluru" in j.location.lower() for j in india_jobs)
+    assert asyncio.run(job_source_manager.search_jobs(query="FastAPI")) == []

@@ -15,8 +15,9 @@ from backend.models.schemas import (
     ScreeningQAItem,
 )
 from backend.core.state import session_manager
-from backend.core.config import get_settings
 from backend.tools.job_api import job_source_manager
+from backend.tools.llm_client import generate_text, get_active_llm_info
+from backend.tools.role_skills import skill_matches_evidence
 
 
 class CoverLetterAgent:
@@ -54,6 +55,7 @@ class CoverLetterAgent:
             company_name=company_name,
             matched_quals=matched_quals,
             job_desc=job_desc,
+            job_reqs=job_reqs,
             tone=tone,
         )
 
@@ -177,14 +179,14 @@ class CoverLetterAgent:
                 )
 
         # 3. Check explicit years-of-experience claims (e.g., "12 years of experience")
-        max_resume_years = max(
-            [s.years_experience or 0 for s in profile.skills] + [5.0]
-        )
+        year_vals = [s.years_experience for s in profile.skills if s.years_experience is not None]
+        max_resume_years = max(year_vals) if year_vals else 1.0
         # Also check if a number of years appears directly in ground truth
         year_claims = re.findall(r"\b(\d+)\+?\s+years?\s+(?:of\s+)?experience", content, re.IGNORECASE)
         for yr_str in year_claims:
             yr_val = int(yr_str)
-            if f"{yr_str}" in ground_truth or yr_val <= max_resume_years + 2:
+            explicit_in_resume = bool(re.search(rf"\b{yr_str}\+?\s+years?\b", ground_truth))
+            if explicit_in_resume or yr_val <= max_resume_years + 2:
                 verified.append(f"Experience claim '{yr_str} years' aligns with profile.")
             else:
                 flagged.append(
@@ -211,7 +213,10 @@ class CoverLetterAgent:
         skill_names = [s.name for s in profile.skills]
         desc_lower = (job_desc + " " + " ".join(job_reqs)).lower()
 
-        matching_skills = [s for s in skill_names if s.lower() in desc_lower]
+        matching_skills = [
+            s for s in skill_names
+            if skill_matches_evidence(s, [r.lower() for r in job_reqs], desc_lower)
+        ]
         if matching_skills:
             matched.append(f"Core stack alignment: {', '.join(matching_skills[:5])}")
         elif skill_names:
@@ -219,7 +224,8 @@ class CoverLetterAgent:
 
         for exp in profile.experience[:2]:
             if exp.bullets:
-                matched.append(f"{exp.title} at {exp.company}: {exp.bullets[0]}")
+                label = exp.title if exp.company.lower() == "project" else f"{exp.title} at {exp.company}"
+                matched.append(f"{label}: {exp.bullets[0]}")
 
         return matched[:4]
 
@@ -231,46 +237,48 @@ class CoverLetterAgent:
         matched_quals: List[str],
         job_desc: str,
         tone: str,
+        job_reqs: Optional[List[str]] = None,
     ) -> str:
-        """Synthesize cover letter using configured LLM or deterministic resume-grounded template."""
-        settings = get_settings()
-        if settings.openai_api_key:
-            try:
-                from openai import AsyncOpenAI
-
-                client = AsyncOpenAI(api_key=settings.openai_api_key)
-                bullets_text = "\n".join(
-                    f"- {exp.title} at {exp.company}: {'; '.join(exp.bullets)}"
-                    for exp in profile.experience
-                )
-                skills_text = ", ".join(s.name for s in profile.skills[:12])
-                prompt = (
-                    f"Write a {tone} cover letter for {profile.full_name} applying to "
-                    f"{role_title} at {company_name}.\n"
-                    f"Target Job Description: {job_desc}\n"
-                    f"Candidate Skills: {skills_text}\n"
-                    f"Candidate Experience (ONLY use facts from here, never invent metrics or companies):\n"
-                    f"{bullets_text}\n"
-                )
-                resp = await client.chat.completions.create(
-                    model="gpt-4o-mini",
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=0.4,
-                    max_tokens=500,
-                )
-                generated = resp.choices[0].message.content
-                if generated:
-                    return generated.strip()
-            except Exception:
-                pass
+        """Synthesize cover letter using configured free LLM (Gemini/Groq/Grok) or deterministic template."""
+        if get_active_llm_info()["configured_providers"]:
+            bullets_text = "\n".join(
+                f"- {exp.title} ({exp.company}): {'; '.join(exp.bullets)}"
+                for exp in profile.experience
+            )
+            skills_text = ", ".join(s.name for s in profile.skills[:15])
+            prompt = (
+                f"Write a concise {tone} cover letter (3 short paragraphs) for {profile.full_name} "
+                f"applying to {role_title} at {company_name}.\n"
+                f"Candidate Headline: {profile.headline or ''}\n"
+                f"Target Job Description: {job_desc}\n"
+                f"Matched Qualifications: {'; '.join(matched_quals)}\n"
+                f"Verified Candidate Skills: {skills_text}\n"
+                f"Verified Resume Highlights (ONLY use facts from here; NEVER invent companies, metrics, or years):\n"
+                f"{bullets_text}\n"
+            )
+            generated = await generate_text(
+                prompt=prompt,
+                system_prompt="You are a truthful career writing assistant. Use only facts grounded in the resume.",
+                temperature=0.35,
+                max_tokens=500,
+            )
+            if generated:
+                return generated.strip()
 
         # Deterministic resume-grounded synthesis
         latest_exp = profile.experience[0] if profile.experience else None
-        top_skills = ", ".join(s.name for s in profile.skills[:5]) or "Python, FastAPI, and modern web systems"
+        req_lower = [r.lower() for r in (job_reqs or [])]
+        jd_lower = f"{role_title} {job_desc} {' '.join(job_reqs or [])}".lower()
+        matched_skill_list = [
+            s.name for s in profile.skills
+            if skill_matches_evidence(s.name, req_lower, jd_lower)
+        ]
+        focus_skills = ", ".join((matched_skill_list or [s.name for s in profile.skills])[:5]) or "relevant core competencies"
+        background_label = profile.headline or "hands-on project and academic work"
         achievement_line = (
             latest_exp.bullets[0]
             if latest_exp and latest_exp.bullets
-            else "delivered scalable production services and improved engineering reliability"
+            else "delivered measurable improvements and reliable execution for end users"
         )
         second_achievement = (
             latest_exp.bullets[1]
@@ -284,16 +292,16 @@ class CoverLetterAgent:
             lines = [
                 f"Dear Hiring Team at {company_phrase},",
                 "",
-                f"I am applying for the {role_title} position. My background centers on {top_skills}, with hands-on delivery across backend APIs, AI workflows, and production infrastructure.",
+                f"I am applying for the {role_title} position. My background as a {background_label} centers on {focus_skills}, applied directly to solving practical problems for users and stakeholders.",
                 "",
                 "Relevant highlights from my recent work:",
-                f"• {latest_exp.title + ' at ' + latest_exp.company + ': ' if latest_exp else ''}{achievement_line}",
+                f"• {latest_exp.title + ' (' + latest_exp.company + '): ' if latest_exp else ''}{achievement_line}",
             ]
             if second_achievement:
                 lines.append(f"• {second_achievement}")
             lines.extend([
                 "",
-                f"I would welcome the chance to discuss how my experience can support {company_phrase}'s roadmap.",
+                f"I would welcome the chance to discuss how my skills can support {company_phrase}'s goals for the {role_title} role.",
                 "",
                 f"Sincerely,\n{profile.full_name}",
             ])
@@ -302,21 +310,21 @@ class CoverLetterAgent:
         if tone == "enthusiastic":
             opening = (
                 f"I am excited to apply for the {role_title} role at {company_phrase}! "
-                f"Following {company_phrase}'s engineering work, I am eager to bring my hands-on experience with {top_skills} to help accelerate your product roadmap."
+                f"With a foundation as a {background_label} and hands-on experience in {focus_skills}, I am eager to contribute value to your team from day one."
             )
         else:
             opening = (
                 f"I am writing to express my interest in the {role_title} position at {company_phrase}. "
-                f"With a strong engineering background in {top_skills}, I am confident in my ability to make an immediate impact on your team."
+                f"Combining my background as a {background_label} with strengths in {focus_skills}, I am confident in my ability to make an immediate, structured contribution."
             )
 
         body_exp = ""
         if latest_exp:
-            body_exp = f"In my role as {latest_exp.title} at {latest_exp.company}, I {achievement_line[0].lower() + achievement_line[1:] if achievement_line else ''}"
+            body_exp = f"In {latest_exp.title} ({latest_exp.company}), I {achievement_line[0].lower() + achievement_line[1:] if achievement_line else ''}"
             if second_achievement:
                 body_exp += f" Additionally, I {second_achievement[0].lower() + second_achievement[1:]}"
         else:
-            body_exp = f"Throughout my career, I have {achievement_line}."
+            body_exp = f"In my recent work, I have {achievement_line}."
 
         closing = (
             f"Thank you for your time and consideration. I look forward to the opportunity to discuss how my skills "
@@ -339,42 +347,48 @@ class CoverLetterAgent:
         job_reqs: List[str],
     ) -> List[ScreeningQAItem]:
         """Generate top 5 behavioral and technical screening Q&A responses grounded in the resume."""
-        top_skills = [s.name for s in profile.skills[:5]]
-        skills_str = ", ".join(top_skills) if top_skills else "Python and modern cloud architectures"
+        req_lower = [r.lower() for r in job_reqs]
+        matched_top = [s.name for s in profile.skills if skill_matches_evidence(s.name, req_lower, role_title.lower())]
+        top_skills = (matched_top or [s.name for s in profile.skills])[:5]
+        skills_str = ", ".join(top_skills) if top_skills else "core domain skills"
         latest_exp = profile.experience[0] if profile.experience else None
-        exp_summary = (
-            f"{latest_exp.title} at {latest_exp.company}"
-            if latest_exp
-            else "my recent engineering roles"
-        )
+        if latest_exp:
+            exp_summary = (
+                latest_exp.title
+                if latest_exp.company.lower() == "project"
+                else f"{latest_exp.title} at {latest_exp.company}"
+            )
+        else:
+            exp_summary = "my recent experience"
         lead_bullet = (
             latest_exp.bullets[0]
             if latest_exp and latest_exp.bullets
             else "architected and shipped reliable, high-throughput backend services"
         )
 
-        # Find any missing requirement to frame a realistic growth answer
-        candidate_lower = {s.name.lower() for s in profile.skills}
-        missing_reqs = [r for r in job_reqs if r.lower() not in candidate_lower]
-        gap_skill = missing_reqs[0] if missing_reqs else "emerging domain-specific tooling"
+        # Find any missing requirement to frame a realistic growth answer using strict matching
+        candidate_lower = [s.name.lower() for s in profile.skills]
+        raw_lower = (profile.raw_text or "").lower()
+        missing_reqs = [r for r in job_reqs if not skill_matches_evidence(r, candidate_lower, raw_lower)]
+        gap_skill = missing_reqs[0] if missing_reqs else "role-specific workflows and domain tooling"
 
         return [
             ScreeningQAItem(
                 question=f"Why are you interested in the {role_title} role at {company_name}?",
                 category="motivation",
                 suggested_answer=(
-                    f"This role aligns directly with my experience as {exp_summary}, particularly working with {skills_str}. "
-                    f"I enjoy solving production engineering challenges where architecture and measurable user impact intersect, "
-                    f"and {company_name}'s focus makes it an ideal environment to contribute."
+                    f"This role aligns directly with my background ({exp_summary}) and skills in {skills_str}. "
+                    f"I enjoy solving practical challenges where structured analysis and measurable user or client impact intersect, "
+                    f"and {company_name}'s focus makes it an ideal place to contribute."
                 ),
                 key_points_used=[exp_summary, *top_skills[:3]],
             ),
             ScreeningQAItem(
-                question="Tell me about a high-impact technical project you led recently.",
+                question="Tell me about a high-impact project or initiative you led recently.",
                 category="technical",
                 suggested_answer=(
-                    f"During my time as {exp_summary}, I {lead_bullet[0].lower() + lead_bullet[1:]}. "
-                    f"I focused on clean API contracts, automated testing, and measurable performance improvements so the team could iterate reliably."
+                    f"In {exp_summary}, I {lead_bullet[0].lower() + lead_bullet[1:]}. "
+                    f"I focused on structured problem solving, clear communication, and delivering consistent, repeatable outcomes."
                 ),
                 key_points_used=[lead_bullet[:80]],
             ),

@@ -16,6 +16,7 @@ from backend.models.schemas import (
     PipelineRunRequest,
     PipelineRunResult,
     TailoredResumeResult,
+    ResumeValidationResult,
     CoPilotStartResponse,
     CoPilotApplyResponse,
 )
@@ -25,6 +26,9 @@ from backend.agents.cover_letter_agent import cover_letter_agent
 from backend.agents.interview_agent import interview_agent
 from backend.api.routes.jobs import DEFAULT_CANDIDATE
 from backend.tools.job_api import job_source_manager
+from backend.tools.llm_client import generate_text, get_active_llm_info
+from backend.tools.role_skills import skill_matches_evidence
+from backend.tools.resume_validator import validate_resume_document
 from backend.core.state import session_manager
 
 
@@ -352,6 +356,17 @@ class CareerPipelineOrchestrator:
 
     async def run(self, request: PipelineRunRequest) -> PipelineRunResult:
         """Execute the full multi-agent pipeline and return structured trace & summary."""
+        if request.raw_resume_text and request.raw_resume_text.strip():
+            validation = await validate_resume_document(request.raw_resume_text)
+            await session_manager.broadcast_event(
+                session_id=request.session_id,
+                event_type="resume_validation" if validation.is_resume else "resume_rejected",
+                message=validation.reason,
+                data=validation.model_dump(),
+            )
+            if not validation.is_resume:
+                raise ValueError(validation.reason)
+
         t0 = time.perf_counter()
         await session_manager.broadcast_event(
             session_id=request.session_id,
@@ -401,9 +416,23 @@ class CareerPipelineOrchestrator:
         return result
 
     async def start_autonomous_flow(
-        self, raw_resume_text: str, session_id: str = "default-session"
+        self,
+        raw_resume_text: str,
+        session_id: str = "default-session",
+        validation: Optional[ResumeValidationResult] = None,
     ) -> CoPilotStartResponse:
-        """Stage 1: Parse uploaded resume, match jobs, and pause for student job selection."""
+        """Stage 1: Verify uploaded file is a resume, parse it, match jobs, and pause for selection."""
+        if validation is None:
+            validation = await validate_resume_document(raw_resume_text)
+            await session_manager.broadcast_event(
+                session_id=session_id,
+                event_type="resume_validation" if validation.is_resume else "resume_rejected",
+                message=validation.reason,
+                data=validation.model_dump(),
+            )
+            if not validation.is_resume:
+                raise ValueError(validation.reason)
+
         await session_manager.broadcast_event(
             session_id=session_id,
             event_type="pipeline_started",
@@ -438,6 +467,7 @@ class CareerPipelineOrchestrator:
             resume_score=resume_score,
             matched_jobs=matches,
             trace=state["trace"],
+            validation=validation,
         )
 
     async def _tailor_resume_for_job(
@@ -466,20 +496,35 @@ class CareerPipelineOrchestrator:
             raw_text, session_id=session_id, target_job=target_job_dict
         )
 
-        job_reqs_lower = {r.lower() for r in job.requirements}
+        job_reqs_lower = [r.lower() for r in job.requirements]
+        jd_lower = f"{job.title} {job.description} {' '.join(job.requirements)}".lower()
         candidate_skills = [s.name for s in analysis.profile.skills]
         highlighted_skills = [
-            s for s in candidate_skills if any(r in s.lower() or s.lower() in r for r in job_reqs_lower)
+            s for s in candidate_skills if skill_matches_evidence(s, job_reqs_lower, jd_lower)
         ] or candidate_skills[:8]
 
         other_skills = [s for s in candidate_skills if s not in highlighted_skills]
         ordered_skills = highlighted_skills + other_skills[:6]
 
         updated_summary = (
-            f"{analysis.profile.headline or 'Software & AI Engineer'} targeting the {job.title} role at {job.company}. "
-            f"Hands-on experience with {', '.join(highlighted_skills[:5])}, delivering scalable production systems "
-            f"and measurable engineering impact."
+            f"{analysis.profile.headline or 'Motivated Candidate'} targeting the {job.title} role at {job.company}. "
+            f"Hands-on experience applying {', '.join(highlighted_skills[:5])} to deliver structured, measurable outcomes."
         )
+        if get_active_llm_info()["configured_providers"]:
+            llm_summary = await generate_text(
+                prompt=(
+                    f"Write a crisp 2-sentence tailored resume professional summary for {analysis.profile.full_name} "
+                    f"targeting '{job.title}' at '{job.company}'.\n"
+                    f"Candidate Headline: {analysis.profile.headline or ''}\n"
+                    f"Verified Skills to highlight: {', '.join(highlighted_skills[:6])}\n"
+                    "NEVER invent companies, job titles, or numbers not implied here."
+                ),
+                system_prompt="You are a truthful resume writer.",
+                temperature=0.3,
+                max_tokens=160,
+            )
+            if llm_summary and len(llm_summary.strip()) > 25:
+                updated_summary = llm_summary.strip()
 
         # Apply bullet rewrites to build the tailored resume document
         rewrite_map = {
@@ -504,7 +549,14 @@ class CareerPipelineOrchestrator:
         ]
 
         for exp in analysis.profile.experience:
-            lines.append(f"{exp.title} — {exp.company} ({exp.start_date or ''} - {exp.end_date or 'Present'})")
+            date_suffix = f" ({exp.start_date} - {exp.end_date or 'Present'})" if (exp.start_date or exp.end_date) else ""
+            if exp.company.lower() == "project":
+                company_label = f" | {exp.location}" if exp.location else " (Project)"
+            elif exp.company.lower() in {"organization", "resume history"}:
+                company_label = f" | {exp.location}" if exp.location else ""
+            else:
+                company_label = f" — {exp.company}" + (f" ({exp.location})" if exp.location else "")
+            lines.append(f"{exp.title}{company_label}{date_suffix}")
             for bullet in exp.bullets:
                 improved = rewrite_map.get(bullet.strip().lower(), bullet)
                 lines.append(f"  • {improved}")
@@ -532,24 +584,41 @@ class CareerPipelineOrchestrator:
         )
 
     async def complete_autonomous_flow(
-        self, session_id: str, job_id: str, tone: str = "professional"
+        self,
+        session_id: str,
+        job_id: str,
+        tone: str = "professional",
+        raw_resume_text: Optional[str] = None,
     ) -> CoPilotApplyResponse:
-        """Stage 2: After student selects a job, tailor resume -> generate cover letter -> prep interview."""
+        """Stage 2: After student selects a job, tailor real uploaded resume -> generate cover letter -> prep Tech+HR interview."""
         t0 = time.perf_counter()
         trace: List[PipelineNodeTrace] = []
 
         session = session_manager.get_session(session_id)
-        raw_prof = session.get("resume_data")
-        profile = (
-            CandidateProfile(**raw_prof)
-            if isinstance(raw_prof, dict)
-            else (raw_prof if isinstance(raw_prof, CandidateProfile) else DEFAULT_CANDIDATE)
-        )
+        if raw_resume_text and raw_resume_text.strip():
+            profile = resume_agent.extract_candidate_profile(raw_resume_text)
+            session_manager.update_session(session_id, "resume_data", profile.model_dump())
+        else:
+            raw_prof = session.get("resume_data")
+            if isinstance(raw_prof, dict):
+                profile = CandidateProfile(**raw_prof)
+            elif isinstance(raw_prof, CandidateProfile):
+                profile = raw_prof
+            else:
+                raise ValueError("No uploaded resume found in session. Please upload your resume first before tailoring.")
 
         selected_job = job_source_manager.get_job_by_id(job_id)
         if not selected_job:
-            all_jobs = job_source_manager.get_all_jobs()
-            selected_job = all_jobs[0]
+            for m in session.get("matched_jobs") or []:
+                m_job = m.get("job") if isinstance(m, dict) else None
+                if isinstance(m_job, dict) and m_job.get("id") == job_id:
+                    selected_job = JobDescription(**m_job)
+                    break
+        if not selected_job:
+            live_jobs = await job_source_manager.search_jobs()
+            selected_job = job_source_manager.get_job_by_id(job_id) or (live_jobs[0] if live_jobs else None)
+        if not selected_job:
+            raise ValueError(f"Job '{job_id}' not found and no live jobs could be fetched.")
         session["target_job"] = selected_job.model_dump()
 
         # 1. Node: Tailor Resume to Chosen Job

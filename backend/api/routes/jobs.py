@@ -6,7 +6,7 @@ from backend.models.schemas import (
     CandidateProfile,
     SelectJobRequest
 )
-from backend.tools.job_api import job_source_manager
+from backend.tools.job_api import derive_query_from_profile, job_source_manager
 from backend.agents.job_match_agent import job_match_agent
 from backend.core.state import session_manager
 
@@ -67,11 +67,12 @@ async def get_matched_jobs(
     else:
         profile = DEFAULT_CANDIDATE
 
-    # Filter catalog if criteria provided
+    # Filter live internet catalog based on user filters + candidate profile hint
     candidate_jobs = await job_source_manager.search_jobs(
         query=clean_query,
         location=clean_location,
-        remote_only=clean_remote
+        remote_only=clean_remote,
+        candidate_hint=derive_query_from_profile(profile),
     )
 
     # Execute Job Match Agent
@@ -104,6 +105,9 @@ async def get_job_by_id(job_id: str):
     """Fetch a single job description by ID."""
     job = job_source_manager.get_job_by_id(job_id)
     if not job:
+        await job_source_manager.search_jobs()
+        job = job_source_manager.get_job_by_id(job_id)
+    if not job:
         raise HTTPException(status_code=404, detail=f"Job with ID '{job_id}' not found.")
     return job
 
@@ -112,6 +116,9 @@ async def get_job_by_id(job_id: str):
 async def select_target_job(request: SelectJobRequest):
     """Select a specific job as the active target job for downstream cover letter and interview agents."""
     job = job_source_manager.get_job_by_id(request.job_id)
+    if not job:
+        await job_source_manager.search_jobs()
+        job = job_source_manager.get_job_by_id(request.job_id)
     if not job:
         raise HTTPException(status_code=404, detail=f"Job with ID '{request.job_id}' not found.")
 

@@ -1,25 +1,43 @@
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+import json
 from typing import Optional, List
 from backend.models.schemas import (
     ResumeAnalysisResult,
     ResumeAnalysisRequest,
+    ResumeValidationResult,
     CandidateProfile,
     ScoreBreakdown,
     BulletRewriteSuggestion
 )
 from backend.core.state import session_manager
-from backend.tools.pdf_parser import extract_text_from_bytes
+from backend.tools.pdf_parser import extract_text_from_bytes, inspect_document_layout
+from backend.tools.resume_validator import validate_resume_document
 from backend.agents.resume_agent import resume_agent, DEFAULT_TARGET_JOB
 
 router = APIRouter(prefix="/resume", tags=["Resume"])
+
+
+def _parse_requirements_param(raw: Optional[str]) -> List[str]:
+    if not raw or not raw.strip():
+        return []
+    stripped = raw.strip()
+    if stripped.startswith("["):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if str(x).strip()]
+        except Exception:
+            pass
+    return [item.strip() for item in stripped.split(",") if item.strip()]
 
 
 @router.post("/upload", response_model=ResumeAnalysisResult)
 async def upload_resume(
     file: UploadFile = File(...),
     session_id: Optional[str] = Form("default-session"),
-    target_job_title: Optional[str] = Form("Senior AI Application Engineer"),
-    target_job_description: Optional[str] = Form(None)
+    target_job_title: Optional[str] = Form(None),
+    target_job_description: Optional[str] = Form(None),
+    target_requirements: Optional[str] = Form(None),
 ):
     """Uploads a resume file (PDF, DOCX, or TXT), extracts text with PyMuPDF,
 
@@ -47,20 +65,45 @@ async def upload_resume(
             detail="Unable to extract readable text from document. Please ensure the file is not an image-only scan or corrupted."
         )
 
-    # Build target job context
-    target_job = dict(DEFAULT_TARGET_JOB)
-    if target_job_title:
-        target_job["title"] = target_job_title
-    if target_job_description:
-        target_job["description"] = target_job_description
+    # First step: verify via all-MiniLM-L6-v2 embeddings whether uploaded file is a resume
+    validation = await validate_resume_document(raw_text, filename=file.filename)
+    await session_manager.broadcast_event(
+        session_id=session_id,
+        event_type="resume_validation" if validation.is_resume else "resume_rejected",
+        message=validation.reason,
+        data=validation.model_dump(),
+    )
+    if not validation.is_resume:
+        raise HTTPException(status_code=422, detail=validation.reason)
+
+    # Build target job context without leaking DEFAULT_TARGET_JOB requirements into other roles
+    parsed_reqs = _parse_requirements_param(target_requirements)
+    if target_job_title or target_job_description or parsed_reqs:
+        target_job = {
+            "id": "custom-target-job",
+            "title": target_job_title or "Target Role",
+            "company": "Target Employer",
+            "location": "",
+            "description": target_job_description or target_job_title or "",
+            "requirements": parsed_reqs,
+        }
+    else:
+        target_job = dict(DEFAULT_TARGET_JOB)
+
+    # Inspect PDF/DOCX layout structure (columns, tables, page count, sections)
+    layout_info = inspect_document_layout(content, file.filename, raw_text)
 
     # Execute Resume Agent workflow
     analysis_result = await resume_agent.analyze_resume(
         raw_text=raw_text,
         session_id=session_id,
-        target_job=target_job
+        target_job=target_job,
+        layout_info=layout_info,
     )
-    
+    analysis_result.validation = validation
+    session_manager.update_session(session_id, "validation", validation.model_dump())
+    session_manager.update_session(session_id, "analysis_results", analysis_result.model_dump())
+
     return analysis_result
 
 
@@ -70,7 +113,18 @@ async def analyze_resume_text(request: ResumeAnalysisRequest):
     session = session_manager.get_session(request.session_id)
     
     raw_text = request.raw_resume_text
-    if not raw_text:
+    validation = None
+    if raw_text:
+        validation = await validate_resume_document(raw_text)
+        await session_manager.broadcast_event(
+            session_id=request.session_id,
+            event_type="resume_validation" if validation.is_resume else "resume_rejected",
+            message=validation.reason,
+            data=validation.model_dump(),
+        )
+        if not validation.is_resume:
+            raise HTTPException(status_code=422, detail=validation.reason)
+    else:
         # Check if text was previously uploaded in session
         existing_profile = session.get("resume_data")
         if existing_profile and existing_profile.get("raw_text"):
@@ -81,19 +135,37 @@ async def analyze_resume_text(request: ResumeAnalysisRequest):
                 detail="No resume text provided and no previously uploaded resume found in this session."
             )
 
-    target_job = dict(DEFAULT_TARGET_JOB)
-    if request.target_job_title:
-        target_job["title"] = request.target_job_title
-    if request.target_job_description:
-        target_job["description"] = request.target_job_description
-    if request.target_requirements:
-        target_job["requirements"] = request.target_requirements
+    if request.target_requirements or request.target_job_description or (
+        request.target_job_title and request.target_job_title != DEFAULT_TARGET_JOB["title"]
+    ):
+        target_job = {
+            "id": "custom-target-job",
+            "title": request.target_job_title or "Target Role",
+            "company": "Target Employer",
+            "location": "",
+            "description": request.target_job_description or request.target_job_title or "",
+            "requirements": list(request.target_requirements or []),
+        }
+    else:
+        target_job = dict(DEFAULT_TARGET_JOB)
 
+    saved_layout = session.get("layout_info") if raw_text == (session.get("resume_data") or {}).get("raw_text") else None
     analysis_result = await resume_agent.analyze_resume(
         raw_text=raw_text,
         session_id=request.session_id,
-        target_job=target_job
+        target_job=target_job,
+        layout_info=saved_layout,
     )
+    if validation is not None:
+        analysis_result.validation = validation
+        session_manager.update_session(request.session_id, "validation", validation.model_dump())
+        session_manager.update_session(request.session_id, "analysis_results", analysis_result.model_dump())
+    elif session.get("validation"):
+        saved_val = session["validation"]
+        analysis_result.validation = (
+            ResumeValidationResult(**saved_val) if isinstance(saved_val, dict) else saved_val
+        )
+        session_manager.update_session(request.session_id, "analysis_results", analysis_result.model_dump())
 
     return analysis_result
 

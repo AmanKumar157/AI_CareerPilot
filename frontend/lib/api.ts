@@ -106,8 +106,10 @@ export interface InterviewQuestion {
   id: string;
   question: string;
   category: string;
+  round_type?: string;
   expected_competency: string;
   sample_star_points: string[];
+  sample_answer?: string;
 }
 
 export interface InterviewEvaluation {
@@ -209,7 +211,8 @@ export async function uploadResume(
   file: File,
   sessionId: string = "default-session",
   targetJobTitle?: string,
-  targetJobDescription?: string
+  targetJobDescription?: string,
+  targetRequirements?: string[]
 ): Promise<ResumeAnalysisResult> {
   const formData = new FormData();
   formData.append("file", file);
@@ -219,6 +222,9 @@ export async function uploadResume(
   }
   if (targetJobDescription) {
     formData.append("target_job_description", targetJobDescription);
+  }
+  if (targetRequirements && targetRequirements.length > 0) {
+    formData.append("target_requirements", JSON.stringify(targetRequirements));
   }
 
   const res = await fetch(`${API_BASE_URL}/api/resume/upload`, {
@@ -346,10 +352,14 @@ export async function verifyCoverLetter(
 
 export async function fetchInterviewQuestions(
   sessionId: string = "default-session",
-  jobId?: string
+  jobId?: string,
+  options?: { count?: number; roundType?: "both" | "technical" | "hr"; append?: boolean }
 ): Promise<InterviewQuestion[]> {
   const params = new URLSearchParams({ session_id: sessionId });
   if (jobId) params.set("job_id", jobId);
+  if (options?.count) params.set("count", options.count.toString());
+  if (options?.roundType) params.set("round_type", options.roundType);
+  if (options?.append) params.set("append", "true");
   const res = await fetch(`${API_BASE_URL}/api/interview/questions?${params.toString()}`, { cache: "no-store" });
   if (!res.ok) throw new Error(`Failed to fetch interview questions: ${res.status}`);
   return res.json();
@@ -455,12 +465,18 @@ export async function startCoPilotWithResume(
 export async function applyWithCoPilot(
   jobId: string,
   tone: string = "professional",
-  sessionId: string = "default-session"
+  sessionId: string = "default-session",
+  rawResumeText?: string
 ): Promise<CoPilotApplyResponse> {
   const res = await fetch(`${API_BASE_URL}/api/pipeline/copilot/apply`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, job_id: jobId, tone }),
+    body: JSON.stringify({
+      session_id: sessionId,
+      job_id: jobId,
+      tone,
+      raw_resume_text: rawResumeText || undefined,
+    }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));

@@ -26,22 +26,52 @@ import {
 
 const PRESET_JOBS = [
   {
-    title: "Senior AI Application Engineer",
-    company: "Anthropic Ecosystem Partner",
-    description: "Design and implement production-grade multi-agent LLM systems, scalable async APIs using FastAPI/Python, and responsive modern UIs using Next.js/TypeScript. Leverage RAG architectures and vector databases.",
-    requirements: ["Python", "FastAPI", "Next.js", "TypeScript", "LangChain or LangGraph", "RAG Architecture", "Docker & Kubernetes", "Microservices Architecture"]
+    title: "Software Engineer (General / Entry–Senior)",
+    company: "General Tech Benchmark",
+    description: "Design, build, and maintain reliable software applications, APIs, and databases with clean code, automated testing, and Git collaboration.",
+    requirements: ["Python", "JavaScript", "SQL", "REST APIs", "Git", "Docker", "System Design", "CI/CD Pipelines"]
   },
   {
     title: "Full-Stack Software Engineer",
-    company: "CloudScale Systems",
-    description: "Build robust cloud-native web applications, distributed APIs, and performant user interfaces using TypeScript, React/Next.js, Python, and PostgreSQL.",
+    company: "Product Engineering",
+    description: "Build robust cloud-native web applications, distributed APIs, and performant user interfaces using TypeScript, React/Next.js, Python or Node.js, and PostgreSQL.",
     requirements: ["TypeScript", "React", "Next.js", "Python", "PostgreSQL", "REST APIs", "Docker", "CI/CD Pipelines"]
   },
   {
+    title: "AI / Machine Learning Engineer",
+    company: "AI & Applied ML",
+    description: "Design and implement production LLM workflows, RAG pipelines, and ML models using Python, FastAPI, PyTorch, and vector databases.",
+    requirements: ["Python", "FastAPI", "LangGraph", "RAG Architecture", "PyTorch", "Docker", "Vector Databases", "REST APIs"]
+  },
+  {
+    title: "Backend Engineer (APIs & Microservices)",
+    company: "Distributed Systems",
+    description: "Architect scalable backend services, database schemas, caching layers, and event-driven APIs using Python, Java, or Node.js with PostgreSQL and Redis.",
+    requirements: ["Python", "FastAPI", "PostgreSQL", "Redis", "Microservices Architecture", "Docker", "REST APIs", "System Design"]
+  },
+  {
+    title: "Frontend / UI Engineer",
+    company: "Web Experience",
+    description: "Build accessible, responsive, high-performance web interfaces using React, Next.js, TypeScript, Tailwind CSS, and modern state management.",
+    requirements: ["React", "Next.js", "TypeScript", "JavaScript", "Tailwind CSS", "REST APIs", "Git", "Performance Optimization"]
+  },
+  {
+    title: "Data Analyst / Data Scientist",
+    company: "Analytics & BI",
+    description: "Analyze large datasets, build SQL pipelines, create dashboards, and develop predictive models using Python, SQL, Pandas, and Scikit-Learn.",
+    requirements: ["Python", "SQL", "PostgreSQL", "Scikit-Learn", "Data Analysis", "Statistics", "Git"]
+  },
+  {
     title: "DevOps & Cloud Engineer",
-    company: "Enterprise Cloud Ops",
-    description: "Manage scalable cloud infrastructure on AWS/GCP, orchestrate containerized workloads with Kubernetes, and maintain high-throughput CI/CD pipelines.",
+    company: "Cloud Infrastructure",
+    description: "Manage scalable cloud infrastructure on AWS/GCP, orchestrate containerized workloads with Kubernetes, and maintain automated CI/CD pipelines.",
     requirements: ["Docker", "Kubernetes", "AWS", "Terraform", "CI/CD Pipelines", "Linux", "Git", "Python"]
+  },
+  {
+    title: "QA & Test Automation Engineer",
+    company: "Quality Engineering",
+    description: "Design automated end-to-end, API, and regression test suites integrated into CI/CD pipelines to ensure high software reliability.",
+    requirements: ["Python", "JavaScript", "REST APIs", "CI/CD Pipelines", "Git", "Docker", "SQL"]
   }
 ];
 
@@ -52,6 +82,10 @@ export default function ResumePage() {
   const [selectedFileName, setSelectedFileName] = useState<string>("Alex_Morgan_Resume.pdf");
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [selectedJobIndex, setSelectedJobIndex] = useState<number>(0);
+  const [roleMode, setRoleMode] = useState<"preset" | "custom">("preset");
+  const [customTitle, setCustomTitle] = useState<string>("");
+  const [customDescription, setCustomDescription] = useState<string>("");
+  const [customSkills, setCustomSkills] = useState<string>("");
   const [activeTab, setActiveTab] = useState<"analysis" | "profile">("analysis");
   const [statusMessage, setStatusMessage] = useState<string>("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -84,11 +118,13 @@ export default function ResumePage() {
 
       try {
         const activeJob = PRESET_JOBS[selectedJobIndex];
+        const targetTitle = roleMode === "custom" && customTitle.trim() ? customTitle.trim() : activeJob.title;
+        const targetDesc = roleMode === "custom" && customDescription.trim() ? customDescription.trim() : activeJob.description;
         const result = await uploadResume(
           file,
           "default-session",
-          activeJob.title,
-          activeJob.description
+          targetTitle,
+          targetDesc
         );
         setAnalysis(result);
         setStatusMessage("Analysis complete.");
@@ -123,6 +159,35 @@ export default function ResumePage() {
     } catch (err) {
       console.error("Re-scoring failed:", err);
       setStatusMessage("Re-scoring failed.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCustomJobSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!analysis || !customTitle.trim()) return;
+
+    setLoading(true);
+    setStatusMessage(`Scoring resume against custom role '${customTitle.trim()}'...`);
+    try {
+      const parsedReqs = customSkills
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      const result = await analyzeResumeText({
+        sessionId: "default-session",
+        targetJobTitle: customTitle.trim(),
+        targetJobDescription: customDescription.trim() || customTitle.trim(),
+        targetRequirements: parsedReqs,
+        rawResumeText: analysis.profile.raw_text || undefined,
+      });
+      setAnalysis(result);
+      setStatusMessage("");
+    } catch (err) {
+      console.error("Custom role scoring failed:", err);
+      setStatusMessage("Custom role scoring failed.");
     } finally {
       setLoading(false);
     }
@@ -224,35 +289,93 @@ export default function ResumePage() {
 
           {/* Target Role Selector */}
           <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs space-y-3">
-            <div>
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
                 <Briefcase className="w-4 h-4 text-slate-600" />
                 <span>Target Role Benchmark</span>
               </h3>
-              <p className="text-xs text-slate-500 mt-1">
-                Select a position to calculate requirement match and skill gaps:
-              </p>
-            </div>
-
-            <div className="space-y-2 pt-1">
-              {PRESET_JOBS.map((job, idx) => (
+              <div className="inline-flex rounded-md bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium">
                 <button
-                  key={idx}
-                  onClick={() => handleJobChange(idx)}
-                  className={`w-full text-left p-3 rounded-lg border transition-all text-xs space-y-0.5 ${
-                    selectedJobIndex === idx
-                      ? "bg-blue-50/70 border-blue-300 text-blue-900 shadow-xs"
-                      : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
+                  type="button"
+                  onClick={() => setRoleMode("preset")}
+                  className={`px-2 py-0.5 rounded transition-colors ${
+                    roleMode === "preset" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-900">{job.title}</span>
-                    {selectedJobIndex === idx && <CheckCircle2 className="w-4 h-4 text-blue-600" />}
-                  </div>
-                  <p className="text-[11px] text-slate-500">{job.company}</p>
+                  Roles
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => setRoleMode("custom")}
+                  className={`px-2 py-0.5 rounded transition-colors ${
+                    roleMode === "custom" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                  }`}
+                >
+                  Custom JD
+                </button>
+              </div>
             </div>
+
+            {roleMode === "preset" ? (
+              <>
+                <p className="text-xs text-slate-500">
+                  Choose any role benchmark ({PRESET_JOBS.length} tracks) or switch to <strong>Custom JD</strong> for any job:
+                </p>
+                <div className="space-y-2 pt-1 max-h-[290px] overflow-y-auto pr-1">
+                  {PRESET_JOBS.map((job, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => handleJobChange(idx)}
+                      className={`w-full text-left p-2.5 rounded-lg border transition-all text-xs space-y-0.5 ${
+                        selectedJobIndex === idx
+                          ? "bg-blue-50/70 border-blue-300 text-blue-900 shadow-xs"
+                          : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">{job.title}</span>
+                        {selectedJobIndex === idx && <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />}
+                      </div>
+                      <p className="text-[11px] text-slate-500">{job.company}</p>
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <form onSubmit={handleCustomJobSubmit} className="space-y-2.5 pt-1">
+                <p className="text-xs text-slate-500">
+                  Paste any target job title & description (e.g. from LinkedIn, Naukri, or Indeed):
+                </p>
+                <input
+                  type="text"
+                  required
+                  placeholder="Role Title (e.g. Data Analyst, Product Manager)"
+                  value={customTitle}
+                  onChange={(e) => setCustomTitle(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-slate-500"
+                />
+                <textarea
+                  placeholder="Paste job description here (skills are auto-detected)..."
+                  value={customDescription}
+                  onChange={(e) => setCustomDescription(e.target.value)}
+                  className="w-full min-h-[90px] px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-slate-500 resize-y"
+                />
+                <input
+                  type="text"
+                  placeholder="Optional key skills (comma-separated)"
+                  value={customSkills}
+                  onChange={(e) => setCustomSkills(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-slate-500"
+                />
+                <button
+                  type="submit"
+                  disabled={loading || !customTitle.trim()}
+                  className="w-full py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition-colors disabled:opacity-50"
+                >
+                  Score Against Custom Role
+                </button>
+              </form>
+            )}
           </div>
 
           {/* ATS Rubric Guidelines */}

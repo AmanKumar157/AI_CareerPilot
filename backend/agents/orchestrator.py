@@ -15,6 +15,9 @@ from backend.models.schemas import (
     PipelineNodeTrace,
     PipelineRunRequest,
     PipelineRunResult,
+    TailoredResumeResult,
+    CoPilotStartResponse,
+    CoPilotApplyResponse,
 )
 from backend.agents.resume_agent import resume_agent
 from backend.agents.job_match_agent import job_match_agent
@@ -396,6 +399,219 @@ class CareerPipelineOrchestrator:
         )
 
         return result
+
+    async def start_autonomous_flow(
+        self, raw_resume_text: str, session_id: str = "default-session"
+    ) -> CoPilotStartResponse:
+        """Stage 1: Parse uploaded resume, match jobs, and pause for student job selection."""
+        await session_manager.broadcast_event(
+            session_id=session_id,
+            event_type="pipeline_started",
+            message="Autonomous Co-Pilot started: analyzing uploaded resume & discovering matching jobs.",
+            data={"stage": "discovery"},
+        )
+
+        state: Dict[str, Any] = {
+            "session_id": session_id,
+            "raw_resume_text": raw_resume_text,
+            "trace": [],
+        }
+
+        state = await self._node_resume_analyzer(state)
+        state = await self._node_job_matcher(state)
+
+        profile: CandidateProfile = state["profile"]
+        matches = state.get("matched_jobs", [])
+        resume_score = state.get("resume_score") or 80
+
+        await session_manager.broadcast_event(
+            session_id=session_id,
+            event_type="awaiting_job_selection",
+            message=f"Found {len(matches)} matching jobs. Waiting for student to select a target role.",
+            data={"matched_count": len(matches)},
+        )
+
+        return CoPilotStartResponse(
+            session_id=session_id,
+            status="awaiting_job_selection",
+            candidate_name=profile.full_name,
+            resume_score=resume_score,
+            matched_jobs=matches,
+            trace=state["trace"],
+        )
+
+    async def _tailor_resume_for_job(
+        self,
+        profile: CandidateProfile,
+        job: JobDescription,
+        session_id: str,
+    ) -> TailoredResumeResult:
+        """Modify/tailor the candidate resume specifically for the chosen target job."""
+        raw_text = profile.raw_text or (
+            f"{profile.full_name}\n{profile.headline or ''}\n{profile.summary or ''}\n"
+            + "\n".join(
+                f"{e.title} at {e.company}\n" + "\n".join(f"- {b}" for b in e.bullets)
+                for e in profile.experience
+            )
+            + "\nSkills: "
+            + ", ".join(s.name for s in profile.skills)
+        )
+
+        target_job_dict = {
+            "title": job.title,
+            "description": job.description,
+            "requirements": job.requirements,
+        }
+        analysis = await resume_agent.analyze_resume(
+            raw_text, session_id=session_id, target_job=target_job_dict
+        )
+
+        job_reqs_lower = {r.lower() for r in job.requirements}
+        candidate_skills = [s.name for s in analysis.profile.skills]
+        highlighted_skills = [
+            s for s in candidate_skills if any(r in s.lower() or s.lower() in r for r in job_reqs_lower)
+        ] or candidate_skills[:8]
+
+        other_skills = [s for s in candidate_skills if s not in highlighted_skills]
+        ordered_skills = highlighted_skills + other_skills[:6]
+
+        updated_summary = (
+            f"{analysis.profile.headline or 'Software & AI Engineer'} targeting the {job.title} role at {job.company}. "
+            f"Hands-on experience with {', '.join(highlighted_skills[:5])}, delivering scalable production systems "
+            f"and measurable engineering impact."
+        )
+
+        # Apply bullet rewrites to build the tailored resume document
+        rewrite_map = {
+            sug.original_bullet.strip().lower(): sug.improved_bullet
+            for sug in analysis.bullet_suggestions
+        }
+
+        lines = [
+            analysis.profile.full_name.upper(),
+            f"{analysis.profile.headline or job.title} | Target: {job.title} ({job.company})",
+            " | ".join(
+                p for p in [analysis.profile.email, analysis.profile.phone, analysis.profile.location] if p
+            ),
+            "",
+            "TAILORED PROFESSIONAL SUMMARY",
+            updated_summary,
+            "",
+            "CORE SKILLS (ALIGNED TO TARGET ROLE)",
+            ", ".join(ordered_skills),
+            "",
+            "EXPERIENCE",
+        ]
+
+        for exp in analysis.profile.experience:
+            lines.append(f"{exp.title} — {exp.company} ({exp.start_date or ''} - {exp.end_date or 'Present'})")
+            for bullet in exp.bullets:
+                improved = rewrite_map.get(bullet.strip().lower(), bullet)
+                lines.append(f"  • {improved}")
+            lines.append("")
+
+        if analysis.profile.education:
+            lines.append("EDUCATION")
+            for edu in analysis.profile.education:
+                lines.append(
+                    f"  • {edu.degree} — {edu.institution}"
+                    + (f" ({edu.graduation_year})" if edu.graduation_year else "")
+                )
+
+        tailored_text = "\n".join(lines).strip()
+
+        return TailoredResumeResult(
+            target_job_title=job.title,
+            target_company=job.company,
+            updated_summary=updated_summary,
+            highlighted_skills=highlighted_skills,
+            missing_skills_to_consider=analysis.missing_skills,
+            bullet_rewrites=analysis.bullet_suggestions,
+            tailored_resume_text=tailored_text,
+            new_ats_score=analysis.score_breakdown.overall_score,
+        )
+
+    async def complete_autonomous_flow(
+        self, session_id: str, job_id: str, tone: str = "professional"
+    ) -> CoPilotApplyResponse:
+        """Stage 2: After student selects a job, tailor resume -> generate cover letter -> prep interview."""
+        t0 = time.perf_counter()
+        trace: List[PipelineNodeTrace] = []
+
+        session = session_manager.get_session(session_id)
+        raw_prof = session.get("resume_data")
+        profile = (
+            CandidateProfile(**raw_prof)
+            if isinstance(raw_prof, dict)
+            else (raw_prof if isinstance(raw_prof, CandidateProfile) else DEFAULT_CANDIDATE)
+        )
+
+        selected_job = job_source_manager.get_job_by_id(job_id)
+        if not selected_job:
+            all_jobs = job_source_manager.get_all_jobs()
+            selected_job = all_jobs[0]
+        session["target_job"] = selected_job.model_dump()
+
+        # 1. Node: Tailor Resume to Chosen Job
+        t_res = time.perf_counter()
+        await session_manager.broadcast_event(
+            session_id=session_id,
+            event_type="node_enter",
+            message=f"Entering node [resume_tailor]: Tailoring resume for '{selected_job.title}' at {selected_job.company}...",
+            data={"node": "resume_tailor", "job_id": selected_job.id},
+        )
+        tailored_resume = await self._tailor_resume_for_job(profile, selected_job, session_id)
+        res_ms = round((time.perf_counter() - t_res) * 1000, 2)
+        res_summary = (
+            f"Tailored resume for '{selected_job.title}' (ATS {tailored_resume.new_ats_score}%, "
+            f"{len(tailored_resume.bullet_rewrites)} bullet upgrades)."
+        )
+        trace.append(
+            PipelineNodeTrace(
+                node_name="resume_tailor",
+                status="completed",
+                duration_ms=res_ms,
+                summary=res_summary,
+            )
+        )
+        await session_manager.broadcast_event(
+            session_id=session_id,
+            event_type="node_exit",
+            message=f"Completed [resume_tailor] in {res_ms}ms: {res_summary}",
+            data={"node": "resume_tailor", "duration_ms": res_ms},
+        )
+
+        # 2. Node: Generate Cover Letter + Guardrail + Screening Q&A
+        state: Dict[str, Any] = {
+            "session_id": session_id,
+            "profile": profile,
+            "selected_job": selected_job,
+            "tone": tone,
+            "trace": trace,
+        }
+        state = await self._node_cover_letter(state)
+
+        # 3. Node: Generate STAR Interview Prep Questions
+        state = await self._node_interview_prep(state)
+
+        total_ms = round((time.perf_counter() - t0) * 1000, 2)
+        await session_manager.broadcast_event(
+            session_id=session_id,
+            event_type="pipeline_complete",
+            message=f"Autonomous Co-Pilot finished tailoring resume, cover letter, and interview prep in {total_ms}ms.",
+            data={"total_duration_ms": total_ms, "job_id": selected_job.id},
+        )
+
+        return CoPilotApplyResponse(
+            session_id=session_id,
+            status="completed",
+            selected_job=selected_job,
+            tailored_resume=tailored_resume,
+            cover_letter=state["cover_letter"],
+            interview_questions=state["interview_questions"],
+            trace=state["trace"],
+            total_duration_ms=total_ms,
+        )
 
 
 orchestrator = CareerPipelineOrchestrator()

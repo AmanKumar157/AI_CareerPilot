@@ -153,6 +153,68 @@ CURATED_JOBS: List[Dict[str, Any]] = [
         "employment_type": "Full-time",
         "posted_date": "6 days ago",
         "apply_url": "https://example.com/jobs/cognitive-ml-106"
+    },
+    {
+        "id": "job-107",
+        "title": "AI & Backend Engineer (Python / FastAPI)",
+        "company": "BharatAI Systems",
+        "location": "Bengaluru, India (Hybrid)",
+        "description": "Build scalable GenAI and RAG backend services using Python, FastAPI, LangGraph, and PostgreSQL for high-growth Indian fintech and enterprise SaaS products.",
+        "requirements": [
+            "Python",
+            "FastAPI",
+            "LangGraph",
+            "RAG Architecture",
+            "PostgreSQL",
+            "Redis",
+            "Docker",
+            "REST APIs"
+        ],
+        "salary_range": "₹24 LPA - ₹38 LPA",
+        "employment_type": "Full-time",
+        "posted_date": "1 day ago",
+        "apply_url": "https://example.com/jobs/bharatai-blr-107"
+    },
+    {
+        "id": "job-108",
+        "title": "Full-Stack Software Engineer (Next.js & Python)",
+        "company": "FinStack India",
+        "location": "Hyderabad, India (Remote / Hybrid)",
+        "description": "Develop modern web applications with Next.js, TypeScript, and Python FastAPI microservices serving millions of users across India.",
+        "requirements": [
+            "TypeScript",
+            "Next.js",
+            "React",
+            "Python",
+            "FastAPI",
+            "Docker",
+            "CI/CD Pipelines",
+            "PostgreSQL"
+        ],
+        "salary_range": "₹18 LPA - ₹30 LPA",
+        "employment_type": "Full-time",
+        "posted_date": "2 days ago",
+        "apply_url": "https://example.com/jobs/finstack-hyd-108"
+    },
+    {
+        "id": "job-109",
+        "title": "Cloud & DevOps Engineer (AWS / Kubernetes)",
+        "company": "VeloCloud Tech",
+        "location": "Pune, India (Remote)",
+        "description": "Automate cloud deployments on AWS using Terraform, Docker, Kubernetes, and GitHub Actions with strong observability and zero-downtime releases.",
+        "requirements": [
+            "AWS",
+            "Kubernetes",
+            "Docker",
+            "Terraform",
+            "CI/CD Pipelines",
+            "Linux",
+            "Python"
+        ],
+        "salary_range": "₹20 LPA - ₹32 LPA",
+        "employment_type": "Full-time",
+        "posted_date": "3 days ago",
+        "apply_url": "https://example.com/jobs/velocload-pune-109"
     }
 ]
 
@@ -215,11 +277,20 @@ class JobSourceManager:
         if not self._is_configured(settings.rapidapi_key):
             return []
 
+        country = settings.default_job_country or "in"
         search_q = query or "Software Engineer AI Python"
         if location:
             search_q = f"{search_q} in {location}"
+        elif country == "in":
+            search_q = f"{search_q} in India"
 
-        params: Dict[str, Any] = {"query": search_q, "page": "1", "num_pages": "1"}
+        params: Dict[str, Any] = {
+            "query": search_q,
+            "page": "1",
+            "num_pages": "1",
+            "country": country,
+            "date_posted": "week",
+        }
         if remote_only:
             params["remote_jobs_only"] = "true"
 
@@ -269,16 +340,19 @@ class JobSourceManager:
         if not (self._is_configured(settings.adzuna_app_id) and self._is_configured(settings.adzuna_app_key)):
             return []
 
+        country = "in" if (not location or "india" in location.lower()) and settings.default_job_country == "in" else "us"
         params: Dict[str, Any] = {
             "app_id": settings.adzuna_app_id,
             "app_key": settings.adzuna_app_key,
             "results_per_page": 10,
             "what": query or "Software Engineer Python",
+            "sort_by": "date",
+            "max_days_old": 7,
         }
-        if location:
+        if location and location.lower() != "india":
             params["where"] = location
 
-        resp = await client.get("https://api.adzuna.com/v1/api/jobs/us/search/1", params=params)
+        resp = await client.get(f"https://api.adzuna.com/v1/api/jobs/{country}/search/1", params=params)
         resp.raise_for_status()
         items = resp.json().get("results", [])
 
@@ -286,14 +360,15 @@ class JobSourceManager:
         for idx, item in enumerate(items[:10]):
             raw_desc = item.get("description") or ""
             desc = _strip_html(raw_desc)[:550]
-            loc = (item.get("location") or {}).get("display_name") or "United States"
+            loc = (item.get("location") or {}).get("display_name") or ("India" if country == "in" else "United States")
             if remote_only and "remote" not in loc.lower():
                 if "remote" not in desc.lower():
                     continue
                 loc = f"Remote ({loc})"
 
             s_min, s_max = item.get("salary_min"), item.get("salary_max")
-            salary = f"${int(s_min):,} - ${int(s_max):,}" if s_min and s_max else None
+            currency = "₹" if country == "in" else "$"
+            salary = f"{currency}{int(s_min):,} - {currency}{int(s_max):,}" if s_min and s_max else None
 
             jobs.append(
                 JobDescription(
@@ -383,6 +458,49 @@ class JobSourceManager:
             )
         return jobs[:10]
 
+    async def _fetch_jobicy(
+        self, client: httpx.AsyncClient, query: Optional[str], location: Optional[str]
+    ) -> List[JobDescription]:
+        """Fetch recent remote/APAC/India tech jobs from the free public Jobicy JSON API."""
+        geo = "india" if (location and "india" in location.lower()) or settings.default_job_country == "in" else "apac"
+        params: Dict[str, Any] = {"count": 12, "geo": geo}
+        if query:
+            params["tag"] = query.split()[0]
+
+        resp = await client.get("https://jobicy.com/api/v2/remote-jobs", params=params)
+        resp.raise_for_status()
+        items = resp.json().get("jobs", [])
+
+        # Fallback to broader APAC region if geo=india returned few results
+        if not items and geo == "india":
+            resp = await client.get("https://jobicy.com/api/v2/remote-jobs", params={"count": 12, "geo": "apac"})
+            resp.raise_for_status()
+            items = resp.json().get("jobs", [])
+
+        jobs: List[JobDescription] = []
+        for item in items[:10]:
+            raw_desc = item.get("jobDescription") or item.get("jobExcerpt") or ""
+            desc = _strip_html(raw_desc)[:550]
+            loc = item.get("jobGeo") or "Remote (India / APAC)"
+            if "remote" not in loc.lower():
+                loc = f"Remote ({loc})"
+
+            jobs.append(
+                JobDescription(
+                    id=f"jobicy-{item.get('id')}",
+                    title=_strip_html(item.get("jobTitle") or "Software Engineer"),
+                    company=item.get("companyName") or "Tech Company",
+                    location=loc,
+                    description=desc or "Remote technology opportunity.",
+                    requirements=_extract_skills_from_text(raw_desc),
+                    salary_range=None,
+                    employment_type=item.get("jobType") or "Full-time",
+                    posted_date="Live (Jobicy)",
+                    apply_url=item.get("url"),
+                )
+            )
+        return jobs
+
     def _filter_jobs(
         self,
         pool: List[JobDescription],
@@ -398,7 +516,18 @@ class JobSourceManager:
 
         if location and isinstance(location, str):
             loc_lower = location.lower()
-            results = [j for j in results if loc_lower in j.location.lower()]
+            if loc_lower == "india":
+                india_terms = {
+                    "india", "bengaluru", "bangalore", "hyderabad", "pune",
+                    "mumbai", "gurugram", "gurgaon", "noida", "delhi", "chennai",
+                    "apac", "worldwide",
+                }
+                results = [
+                    j for j in results
+                    if any(term in j.location.lower() for term in india_terms)
+                ]
+            else:
+                results = [j for j in results if loc_lower in j.location.lower()]
 
         if query and isinstance(query, str):
             q_terms = query.lower().split()
@@ -417,7 +546,7 @@ class JobSourceManager:
         location: Optional[str],
         remote_only: bool,
     ) -> List[JobDescription]:
-        """Try configured paid APIs first, then free public APIs (Remotive / Arbeitnow)."""
+        """Try configured paid APIs first, then free public APIs (Jobicy / Remotive / Arbeitnow)."""
         cache_key = (query or "", location or "", bool(remote_only))
         cached = self._cache.get(cache_key)
         if cached and (time.time() - cached[0]) < self.CACHE_TTL_SECONDS:
@@ -436,15 +565,22 @@ class JobSourceManager:
                     except Exception:
                         continue
 
-                # 2. Free public JSON APIs (Remotive + Arbeitnow) when no paid key results
+                # 2. Free public JSON APIs (Jobicy India/APAC -> Remotive -> Arbeitnow)
                 if not live_jobs:
                     try:
-                        remotive_jobs = await self._fetch_remotive(client, query)
-                        live_jobs.extend(remotive_jobs)
+                        jobicy_jobs = await self._fetch_jobicy(client, query, location)
+                        live_jobs.extend(jobicy_jobs)
                     except Exception:
                         pass
 
-                    if len(live_jobs) < 4:
+                    if len(live_jobs) < 5:
+                        try:
+                            remotive_jobs = await self._fetch_remotive(client, query)
+                            live_jobs.extend(remotive_jobs)
+                        except Exception:
+                            pass
+
+                    if len(live_jobs) < 5:
                         try:
                             arbeitnow_jobs = await self._fetch_arbeitnow(client, remote_only)
                             live_jobs.extend(arbeitnow_jobs)

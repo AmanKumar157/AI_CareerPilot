@@ -22,11 +22,12 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     openai_api_key: str = ""
 
-    # Live Job Board API keys (optional; falls back to public Remotive/Arbeitnow or CURATED_JOBS)
+    # Live Job Board API keys (optional; falls back to public Jobicy/Remotive/Arbeitnow or CURATED_JOBS)
     rapidapi_key: str = ""
     adzuna_app_id: str = ""
     adzuna_app_key: str = ""
     enable_live_jobs: bool = True
+    default_job_country: str = "in"
     
     # Storage / DB Paths
     chroma_db_dir: str = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "chroma")

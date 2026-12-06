@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Briefcase, Terminal, Activity } from "lucide-react";
+import { Briefcase, Terminal } from "lucide-react";
 import BackendStatusBadge from "./BackendStatusBadge";
 
 export default function Navbar() {
@@ -10,11 +10,11 @@ export default function Navbar() {
 
   const navLinks = [
     { href: "/", label: "Overview" },
+    { href: "/copilot", label: "Auto Co-Pilot" },
     { href: "/resume", label: "Resume Review" },
     { href: "/jobs", label: "Job Matches" },
     { href: "/coverletter", label: "Cover Letter" },
     { href: "/interview", label: "Interview Practice" },
-    { href: "/activity", label: "Activity Log", icon: Activity },
   ];
 
   return (
@@ -42,7 +42,6 @@ export default function Navbar() {
         <nav className="hidden md:flex items-center gap-1">
           {navLinks.map((link) => {
             const isActive = pathname === link.href;
-            const Icon = link.icon;
             return (
               <Link
                 key={link.href}
@@ -53,7 +52,6 @@ export default function Navbar() {
                     : "text-slate-600 hover:text-slate-900 hover:bg-slate-50"
                 }`}
               >
-                {Icon && <Icon className="w-3.5 h-3.5 text-slate-500" />}
                 <span>{link.label}</span>
               </Link>
             );

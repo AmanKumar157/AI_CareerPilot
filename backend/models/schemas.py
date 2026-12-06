@@ -193,3 +193,37 @@ class PipelineRunResult(BaseModel):
     cover_letter_word_count: Optional[int] = None
     guardrail_passed: Optional[bool] = None
     interview_questions_count: int = 0
+
+# --- Autonomous Co-Pilot Flow Models ---
+class TailoredResumeResult(BaseModel):
+    target_job_title: str
+    target_company: str
+    updated_summary: str
+    highlighted_skills: List[str] = Field(default_factory=list)
+    missing_skills_to_consider: List[str] = Field(default_factory=list)
+    bullet_rewrites: List[BulletRewriteSuggestion] = Field(default_factory=list)
+    tailored_resume_text: str
+    new_ats_score: int = Field(..., ge=0, le=100)
+
+class CoPilotStartResponse(BaseModel):
+    session_id: str
+    status: str = "awaiting_job_selection"
+    candidate_name: str
+    resume_score: int
+    matched_jobs: List[JobMatchResult] = Field(default_factory=list)
+    trace: List[PipelineNodeTrace] = Field(default_factory=list)
+
+class CoPilotApplyRequest(BaseModel):
+    session_id: str = "default-session"
+    job_id: str
+    tone: str = "professional"
+
+class CoPilotApplyResponse(BaseModel):
+    session_id: str
+    status: str = "completed"
+    selected_job: JobDescription
+    tailored_resume: TailoredResumeResult
+    cover_letter: CoverLetterResult
+    interview_questions: List[InterviewQuestion] = Field(default_factory=list)
+    trace: List[PipelineNodeTrace] = Field(default_factory=list)
+    total_duration_ms: float

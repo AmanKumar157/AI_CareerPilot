@@ -127,3 +127,8 @@ def test_live_job_fallback_and_html_normalization(monkeypatch):
     fallback_jobs = asyncio.run(job_source_manager.search_jobs(query="FastAPI"))
     assert len(fallback_jobs) >= 1
     assert any(j.id == "job-101" for j in fallback_jobs)
+
+    # Verify India location filtering returns Bengaluru / Hyderabad / Pune / India roles
+    india_jobs = asyncio.run(job_source_manager.search_jobs(location="India"))
+    assert len(india_jobs) >= 3
+    assert any("india" in j.location.lower() or "bengaluru" in j.location.lower() for j in india_jobs)

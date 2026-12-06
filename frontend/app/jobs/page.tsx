@@ -27,6 +27,7 @@ export default function JobsPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [remoteOnly, setRemoteOnly] = useState<boolean>(false);
+  const [indiaOnly, setIndiaOnly] = useState<boolean>(false);
   const [minMatch, setMinMatch] = useState<number>(0);
   const [selectedJobId, setSelectedJobId] = useState<string | null>("job-101");
   const [selectingId, setSelectingId] = useState<string | null>(null);
@@ -49,16 +50,23 @@ export default function JobsPage() {
     }
   };
 
-  const loadJobs = async (filterQuery?: string, filterRemote?: boolean, filterMinMatch?: number) => {
+  const loadJobs = async (
+    filterQuery?: string,
+    filterRemote?: boolean,
+    filterMinMatch?: number,
+    filterIndia?: boolean
+  ) => {
     setLoading(true);
     try {
       const q = filterQuery !== undefined ? filterQuery : searchQuery;
       const r = filterRemote !== undefined ? filterRemote : remoteOnly;
       const m = filterMinMatch !== undefined ? filterMinMatch : minMatch;
+      const ind = filterIndia !== undefined ? filterIndia : indiaOnly;
 
       const data = await fetchJobMatches({
         sessionId: "default-session",
         query: q || undefined,
+        location: ind ? "India" : undefined,
         remoteOnly: r,
         minMatch: m > 0 ? m : undefined,
       });
@@ -78,12 +86,18 @@ export default function JobsPage() {
   const handleToggleRemote = () => {
     const nextRemote = !remoteOnly;
     setRemoteOnly(nextRemote);
-    loadJobs(searchQuery, nextRemote, minMatch);
+    loadJobs(searchQuery, nextRemote, minMatch, indiaOnly);
+  };
+
+  const handleToggleIndia = () => {
+    const nextIndia = !indiaOnly;
+    setIndiaOnly(nextIndia);
+    loadJobs(searchQuery, remoteOnly, minMatch, nextIndia);
   };
 
   const handleMinMatchChange = (val: number) => {
     setMinMatch(val);
-    loadJobs(searchQuery, remoteOnly, val);
+    loadJobs(searchQuery, remoteOnly, val, indiaOnly);
   };
 
   const handleSelectJob = async (jobId: string, jobTitle: string) => {
@@ -209,6 +223,17 @@ export default function JobsPage() {
               }`}
             >
               Remote Only
+            </button>
+
+            <button
+              onClick={handleToggleIndia}
+              className={`px-3 py-1 rounded-md border text-xs font-medium transition-colors ${
+                indiaOnly
+                  ? "bg-blue-50 border-blue-300 text-blue-700"
+                  : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              India Jobs
             </button>
 
             {[

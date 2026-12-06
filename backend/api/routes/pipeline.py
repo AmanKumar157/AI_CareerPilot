@@ -1,8 +1,15 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 from typing import Optional
-from backend.models.schemas import PipelineRunRequest, PipelineRunResult
+from backend.models.schemas import (
+    PipelineRunRequest,
+    PipelineRunResult,
+    CoPilotStartResponse,
+    CoPilotApplyRequest,
+    CoPilotApplyResponse,
+)
 from backend.agents.orchestrator import orchestrator
 from backend.core.state import session_manager
+from backend.tools.pdf_parser import extract_text_from_bytes
 
 router = APIRouter(prefix="/pipeline", tags=["Pipeline Orchestrator"])
 
@@ -21,3 +28,33 @@ async def get_pipeline_status(session_id: str):
     if isinstance(last_run, dict):
         return PipelineRunResult(**last_run)
     return None
+
+
+@router.post("/copilot/upload", response_model=CoPilotStartResponse)
+async def copilot_upload_and_discover(
+    file: UploadFile = File(...),
+    session_id: str = Form("default-session"),
+):
+    """Stage 1 of Autonomous Co-Pilot: upload resume -> parse -> match jobs -> ask student which job to apply for."""
+    if not file.filename or not file.filename.lower().endswith((".pdf", ".docx", ".txt")):
+        raise HTTPException(status_code=400, detail="Only PDF, DOCX, and TXT files are supported.")
+
+    content = await file.read()
+    raw_text = extract_text_from_bytes(content, file.filename)
+    if not raw_text or len(raw_text.strip()) < 20:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not extract enough readable text from this file. Please upload a valid resume.",
+        )
+
+    return await orchestrator.start_autonomous_flow(raw_text, session_id=session_id)
+
+
+@router.post("/copilot/apply", response_model=CoPilotApplyResponse)
+async def copilot_tailor_and_apply(request: CoPilotApplyRequest):
+    """Stage 2 of Autonomous Co-Pilot: tailor resume to chosen job -> generate cover letter -> prep interview."""
+    return await orchestrator.complete_autonomous_flow(
+        session_id=request.session_id,
+        job_id=request.job_id,
+        tone=request.tone,
+    )

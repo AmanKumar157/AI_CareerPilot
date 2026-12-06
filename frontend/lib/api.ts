@@ -157,6 +157,41 @@ export interface PipelineRunResult {
   interview_questions_count: number;
 }
 
+export interface TailoredResumeResult {
+  target_job_title: string;
+  target_company: string;
+  updated_summary: string;
+  highlighted_skills: string[];
+  missing_skills_to_consider: string[];
+  bullet_rewrites: Array<{
+    original_bullet: string;
+    improved_bullet: string;
+    reason: string;
+  }>;
+  tailored_resume_text: string;
+  new_ats_score: number;
+}
+
+export interface CoPilotStartResponse {
+  session_id: string;
+  status: string;
+  candidate_name: string;
+  resume_score: number;
+  matched_jobs: JobMatchResult[];
+  trace: PipelineNodeTrace[];
+}
+
+export interface CoPilotApplyResponse {
+  session_id: string;
+  status: string;
+  selected_job: JobDescription;
+  tailored_resume: TailoredResumeResult;
+  cover_letter: CoverLetterResult;
+  interview_questions: InterviewQuestion[];
+  trace: PipelineNodeTrace[];
+  total_duration_ms: number;
+}
+
 // API methods
 export async function fetchHealth(): Promise<HealthResponse> {
   const res = await fetch(`${API_BASE_URL}/health`, { cache: "no-store" });
@@ -395,5 +430,41 @@ export async function fetchPipelineStatus(
     cache: "no-store",
   });
   if (!res.ok) return null;
+  return res.json();
+}
+
+export async function startCoPilotWithResume(
+  file: File,
+  sessionId: string = "default-session"
+): Promise<CoPilotStartResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("session_id", sessionId);
+
+  const res = await fetch(`${API_BASE_URL}/api/pipeline/copilot/upload`, {
+    method: "POST",
+    body: formData,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to start Co-Pilot: ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function applyWithCoPilot(
+  jobId: string,
+  tone: string = "professional",
+  sessionId: string = "default-session"
+): Promise<CoPilotApplyResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/pipeline/copilot/apply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, job_id: jobId, tone }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to complete Co-Pilot flow: ${res.status}`);
+  }
   return res.json();
 }

@@ -379,7 +379,18 @@ class ResumeAgent:
         metric_analysis = self.rag.analyze_impact_metrics(all_bullets)
 
         # Skills Match Calculation
-        job_reqs = [r.lower() for r in job_context.get("requirements", [])]
+        raw_reqs = job_context.get("requirements") or []
+        if not raw_reqs and job_context.get("description"):
+            desc_lower = job_context["description"].lower()
+            extracted_reqs = []
+            seen_reqs = set()
+            for key, (canon, _) in TECH_SKILLS_TAXONOMY.items():
+                if re.search(rf"\b{re.escape(key)}\b", desc_lower) and canon.lower() not in seen_reqs:
+                    extracted_reqs.append(canon)
+                    seen_reqs.add(canon.lower())
+            raw_reqs = extracted_reqs
+
+        job_reqs = [r.lower() for r in raw_reqs]
         candidate_skill_names = [s.name.lower() for s in profile.skills]
         
         matched_skills = []

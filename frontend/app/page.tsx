@@ -8,7 +8,6 @@ import {
   Mic,
   ArrowRight,
   CheckCircle2,
-  Clock,
   Shield,
   Layers,
   ChevronRight,
@@ -54,13 +53,13 @@ export default function DashboardPage() {
       tag: "Phase 4",
     },
     {
-      title: "Pipeline Orchestrator & Activity",
-      description: "Run the end-to-end StateGraph pipeline across all agents and inspect real-time SSE traces, latencies, and guardrail checks.",
+      title: "Guided Auto Co-Pilot",
+      description: "Upload your resume once—the orchestrator discovers matching jobs, asks which role to apply for, tailors your resume, and prepares your cover letter & interview.",
       status: "Ready to use",
       statusType: "success",
-      href: "/activity",
+      href: "/copilot",
       icon: Layers,
-      tag: "Phase 5",
+      tag: "Orchestrator",
     },
   ];
 
@@ -83,11 +82,18 @@ export default function DashboardPage() {
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <Link
-              href="/resume"
+              href="/copilot"
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium transition-colors shadow-xs"
             >
-              <span>Review Your Resume</span>
+              <span>Start Auto Co-Pilot</span>
               <ArrowRight className="w-4 h-4" />
+            </Link>
+
+            <Link
+              href="/resume"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-sm font-medium transition-colors shadow-xs"
+            >
+              <span>Review Your Resume</span>
             </Link>
 
             <Link
